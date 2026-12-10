@@ -6,7 +6,7 @@ FoliageShaderClass::FoliageShaderClass()
     m_pixelShader = nullptr;
     m_layout = nullptr;
     m_frameBuffer = nullptr;
-    m_modelBuffer = nullptr;
+    m_typeBuffer = nullptr;
     m_lightBuffer = nullptr;
     m_instanceBuffer = nullptr;
     m_sampleStateClamp = nullptr;
@@ -104,7 +104,7 @@ void FoliageShaderClass::Shutdown()
     ShutdownShader();
 }
 
-bool FoliageShaderClass::SetInstances(ID3D11Device* device, ID3D11DeviceContext* deviceContext, const FoliageInstance* instances, int instanceCount)
+bool FoliageShaderClass::SetInstances(ID3D11Device* device, ID3D11DeviceContext* deviceContext, const FoliageInstancePacked* instances, int instanceCount)
 {
     D3D11_BUFFER_DESC instanceBufferDesc;
     HRESULT result;
@@ -129,7 +129,7 @@ bool FoliageShaderClass::SetInstances(ID3D11Device* device, ID3D11DeviceContext*
         m_instanceCapacity = instanceCount + instanceCount / 2;
 
         instanceBufferDesc.Usage = D3D11_USAGE_DEFAULT;
-        instanceBufferDesc.ByteWidth = sizeof(FoliageInstance) * m_instanceCapacity;
+        instanceBufferDesc.ByteWidth = sizeof(FoliageInstancePacked) * m_instanceCapacity;
         instanceBufferDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
         instanceBufferDesc.CPUAccessFlags = 0;
         instanceBufferDesc.MiscFlags = 0;
@@ -150,7 +150,7 @@ bool FoliageShaderClass::SetInstances(ID3D11Device* device, ID3D11DeviceContext*
     return true;
 }
 
-void FoliageShaderClass::UpdateInstances(ID3D11DeviceContext* deviceContext, const FoliageInstance* instances, int first, int count)
+void FoliageShaderClass::UpdateInstances(ID3D11DeviceContext* deviceContext, const FoliageInstancePacked* instances, int first, int count)
 {
     D3D11_BOX box;
 
@@ -159,8 +159,8 @@ void FoliageShaderClass::UpdateInstances(ID3D11DeviceContext* deviceContext, con
         return;
     }
 
-    box.left = sizeof(FoliageInstance) * first;
-    box.right = sizeof(FoliageInstance) * (first + count);
+    box.left = sizeof(FoliageInstancePacked) * first;
+    box.right = sizeof(FoliageInstancePacked) * (first + count);
     box.top = 0;
     box.bottom = 1;
     box.front = 0;
@@ -195,15 +195,12 @@ bool FoliageShaderClass::Begin(ID3D11DeviceContext* deviceContext, XMMATRIX view
     frame->windStrength = wind.strength;
     frame->windDirection = wind.direction;
     frame->windSpeed = wind.speed;
-    frame->fadeStart = wind.fadeStart;
-    frame->fadeEnd = wind.fadeEnd;
     frame->lodMaxWiden = wind.lodMaxWiden;
-    frame->padding = XMFLOAT2(0.0f, 0.0f);
 
     deviceContext->Unmap(m_frameBuffer, 0);
 
     deviceContext->VSSetConstantBuffers(0, 1, &m_frameBuffer);
-    deviceContext->VSSetConstantBuffers(1, 1, &m_modelBuffer);
+    deviceContext->VSSetConstantBuffers(1, 1, &m_typeBuffer);
 
     // Pixel shader constants.
     result = deviceContext->Map(m_lightBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedResource);
@@ -229,7 +226,7 @@ bool FoliageShaderClass::Begin(ID3D11DeviceContext* deviceContext, XMMATRIX view
     deviceContext->PSSetShader(m_pixelShader, NULL, 0);
     deviceContext->PSSetSamplers(1, 1, &m_sampleStateWrap);
 
-    stride = sizeof(FoliageInstance);
+    stride = sizeof(FoliageInstancePacked);
     offset = 0;
     deviceContext->IASetVertexBuffers(1, 1, &m_instanceBuffer, &stride, &offset);
 
@@ -243,25 +240,30 @@ bool FoliageShaderClass::Begin(ID3D11DeviceContext* deviceContext, XMMATRIX view
     return true;
 }
 
-bool FoliageShaderClass::SetModel(ID3D11DeviceContext* deviceContext, ModelClass* model, float lodDistance, float lodMinKeep)
+bool FoliageShaderClass::SetModel(ID3D11DeviceContext* deviceContext, ModelClass* model, const FoliageType& type)
 {
     D3D11_MAPPED_SUBRESOURCE mappedResource;
-    ModelBufferType* data;
+    TypeBufferType* data;
     ID3D11ShaderResourceView* texture;
     HRESULT result;
 
-    result = deviceContext->Map(m_modelBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedResource);
+    result = deviceContext->Map(m_typeBuffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedResource);
     if(FAILED(result))
     {
         return false;
     }
 
-    data = (ModelBufferType*)mappedResource.pData;
-    data->lodDistance = lodDistance;
-    data->lodMinKeep = lodMinKeep;
-    data->padding = XMFLOAT2(0.0f, 0.0f);
+    data = (TypeBufferType*)mappedResource.pData;
+    data->lodDistance = type.lodDistance;
+    data->lodMinKeep = type.lodMinKeep;
+    data->fadeEnabled = type.fadeMode == FoliageFadeMode::Self ? 1.0f : 0.0f;
+    data->padding = 0.0f;
+    data->visibilityBegin = type.visibilityBegin;
+    data->visibilityBeginMargin = type.visibilityBeginMargin;
+    data->visibilityEnd = type.visibilityEnd;
+    data->visibilityEndMargin = type.visibilityEndMargin;
 
-    deviceContext->Unmap(m_modelBuffer, 0);
+    deviceContext->Unmap(m_typeBuffer, 0);
 
     // Slot 0: the model's vertices / indices (ModelClass binds them). Slot 1 (the instances) stays bound from Begin.
     model->Render(deviceContext);
@@ -401,16 +403,22 @@ bool FoliageShaderClass::InitializeShader(ID3D11Device* device, HWND hwnd, WCHAR
     polygonLayout[2].InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA;
     polygonLayout[2].InstanceDataStepRate = 0;
 
-    // Slot 1: one FoliageInstance per copy -> TEXCOORD1 (position, yaw), TEXCOORD2 (height, width, phase, stiffness), TEXCOORD3 (tint, LOD rank).
-    for(i=3; i<6; i++)
+    // Slot 1: one FoliageInstancePacked (28 bytes) per copy -> TEXCOORD1 float4 (position, yaw), TEXCOORD2 half4
+    // (height, width, phase, LOD rank), TEXCOORD3 RGBA8 unorm (tint / 2, stiffness).
     {
-        polygonLayout[i].SemanticName = "TEXCOORD";
-        polygonLayout[i].SemanticIndex = i - 2;
-        polygonLayout[i].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-        polygonLayout[i].InputSlot = 1;
-        polygonLayout[i].AlignedByteOffset = (i - 3) * 16;
-        polygonLayout[i].InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA;
-        polygonLayout[i].InstanceDataStepRate = 1;
+        const DXGI_FORMAT formats[3] = { DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM };
+        const UINT offsets[3] = { 0, 16, 24 };
+
+        for(i=3; i<6; i++)
+        {
+            polygonLayout[i].SemanticName = "TEXCOORD";
+            polygonLayout[i].SemanticIndex = i - 2;
+            polygonLayout[i].Format = formats[i - 3];
+            polygonLayout[i].InputSlot = 1;
+            polygonLayout[i].AlignedByteOffset = offsets[i - 3];
+            polygonLayout[i].InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA;
+            polygonLayout[i].InstanceDataStepRate = 1;
+        }
     }
 
     numElements = sizeof(polygonLayout) / sizeof(polygonLayout[0]);
@@ -441,9 +449,9 @@ bool FoliageShaderClass::InitializeShader(ID3D11Device* device, HWND hwnd, WCHAR
         return false;
     }
 
-    bufferDesc.ByteWidth = sizeof(ModelBufferType);
+    bufferDesc.ByteWidth = sizeof(TypeBufferType);
 
-    result = device->CreateBuffer(&bufferDesc, NULL, &m_modelBuffer);
+    result = device->CreateBuffer(&bufferDesc, NULL, &m_typeBuffer);
     if(FAILED(result))
     {
         return false;
@@ -511,10 +519,10 @@ void FoliageShaderClass::ShutdownShader()
         m_lightBuffer = nullptr;
     }
 
-    if(m_modelBuffer)
+    if(m_typeBuffer)
     {
-        m_modelBuffer->Release();
-        m_modelBuffer = nullptr;
+        m_typeBuffer->Release();
+        m_typeBuffer = nullptr;
     }
 
     if(m_frameBuffer)

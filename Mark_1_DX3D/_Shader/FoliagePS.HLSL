@@ -18,6 +18,17 @@ struct PixelInputType
     float3 tint : TEXCOORD2;
     float height : TEXCOORD3;
     float4 rootPosition : TEXCOORD4;
+    nointerpolation float fade : TEXCOORD5;
+};
+
+// Ordered 4x4 Bayer thresholds: a fading instance loses its pixels in a fixed screen pattern, so it stays in the opaque
+// pass (no sorting) and still fades smoothly (B8).
+static const float bayer4x4[16] =
+{
+     0.0f / 16.0f,  8.0f / 16.0f,  2.0f / 16.0f, 10.0f / 16.0f,
+    12.0f / 16.0f,  4.0f / 16.0f, 14.0f / 16.0f,  6.0f / 16.0f,
+     3.0f / 16.0f, 11.0f / 16.0f,  1.0f / 16.0f,  9.0f / 16.0f,
+    15.0f / 16.0f,  7.0f / 16.0f, 13.0f / 16.0f,  5.0f / 16.0f
 };
 
 float4 FoliagePixelShader(PixelInputType input) : SV_TARGET
@@ -25,6 +36,12 @@ float4 FoliagePixelShader(PixelInputType input) : SV_TARGET
     float4 textureColor, color;
     float2 projectTexCoord;
     float lightIntensity, alpha, shadowValue;
+
+    // Dithered fade: drop this pixel when the instance's fade is below the pattern's threshold here.
+    {
+        uint2 cell = uint2(input.position.xy) & 3;
+        clip(input.fade - bayer4x4[cell.y * 4 + cell.x] - 0.001f);
+    }
 
     textureColor = shaderTexture.Sample(SampleTypeWrap, input.tex);
 

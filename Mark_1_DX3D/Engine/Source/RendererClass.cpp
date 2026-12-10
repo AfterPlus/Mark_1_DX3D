@@ -15,7 +15,8 @@ RendererClass::RendererClass()
     m_FoliageShader = nullptr;
     m_Skybox = nullptr;
     m_foliageUploaded = nullptr;
-    m_foliageUploadedSize = 0;
+    m_foliageUploadedGeneration = 0;
+    m_screenHeight = 1;
     m_shadowMapBias = 0.0f;
     m_shadowBiasMeters = 0.0f;
     m_lightNear = 0.0f;
@@ -29,6 +30,8 @@ RendererClass::~RendererClass()
 
 bool RendererClass::Initialize(int screenWidth, int screenHeight, HWND hwnd)
 {
+    m_screenHeight = screenHeight > 0 ? screenHeight : 1;
+
     bool result;
 
     // Create and initialize the Direct3D object.
@@ -220,6 +223,11 @@ bool RendererClass::OnResize(int screenWidth, int screenHeight)
         return false;
     }
 
+    if(screenHeight > 0)
+    {
+        m_screenHeight = screenHeight;
+    }
+
     return m_Direct3D->ResizeBuffers(screenWidth, screenHeight);
 }
 
@@ -283,7 +291,7 @@ bool RendererClass::LoadSkybox(const char* folder)
     return true;
 }
 
-bool RendererClass::RenderScene(CameraClass* camera, const std::vector<RenderItem>& items, FoliageScene* foliage)
+bool RendererClass::RenderScene(CameraClass* camera, const std::vector<RenderItem>& items, FoliageSystem* foliage)
 {
     XMMATRIX worldMatrix, viewMatrix, projectionMatrix;
     XMFLOAT4 lightPosition;
@@ -333,7 +341,7 @@ bool RendererClass::RenderScene(CameraClass* camera, const std::vector<RenderIte
     }
 
     // Pass 4: foliage on top of the lit scene (it uses the depth buffer the scene just wrote).
-    if(foliage && !foliage->chunks.empty())
+    if(foliage && foliage->HasChunks())
     {
         result = RenderFoliage(camera, *foliage);
         if(!result)
@@ -355,121 +363,89 @@ bool RendererClass::RenderScene(CameraClass* camera, const std::vector<RenderIte
     return true;
 }
 
-// The instances live on the GPU; only new ones are uploaded (FoliageScene::changed). Each frame every chunk is
-// checked against the view frustum (cut off at the fade distance), and of the visible ones only the share its distance
-// keeps is drawn: chunks are sorted by LOD rank, so that share is the start of the chunk's range.
-bool RendererClass::RenderFoliage(CameraClass* camera, FoliageScene& foliage)
+// The instances live on the GPU (FoliageMultiMesh); once a frame the dirty regions are uploaded (B4), or everything
+// after a resize. FoliageSystem::Cull then does the frustum, visibility range, LOD and density per chunk (B7-B9) and
+// returns the draws sorted by mesh, so each type / LOD is bound once (B11).
+bool RendererClass::RenderFoliage(CameraClass* camera, FoliageSystem& foliage)
 {
     ID3D11DeviceContext* context = m_Direct3D->GetDeviceContext();
+    FoliageMultiMesh& multiMesh = foliage.GetMultiMesh();
     XMMATRIX viewMatrix, projectionMatrix;
+    XMFLOAT4X4 projection;
     XMFLOAT4 lightPosition;
-    XMFLOAT3 cameraPosition;
-    FoliageDraw draw;
-    float dx, dz, distance, keep;
+    FoliageCullParams params;
     size_t i;
-    int currentModel;
+    int currentType, currentLod;
     bool result;
 
-    if(m_foliageUploaded != &foliage || m_foliageUploadedSize != foliage.instances.size())
+    if(m_foliageUploaded != &multiMesh || m_foliageUploadedGeneration != multiMesh.GetGeneration())
     {
-        result = m_FoliageShader->SetInstances(m_Direct3D->GetDevice(), context, foliage.instances.data(), (int)foliage.instances.size());
+        result = m_FoliageShader->SetInstances(m_Direct3D->GetDevice(), context, multiMesh.GetPackedData(), multiMesh.GetInstanceCount());
         if(!result)
         {
             return false;
         }
 
-        m_foliageUploaded = &foliage;
-        m_foliageUploadedSize = foliage.instances.size();
+        m_foliageUploaded = &multiMesh;
+        m_foliageUploadedGeneration = multiMesh.GetGeneration();
     }
-    else
+    else if(multiMesh.IsDirty())
     {
-        for(i=0; i<foliage.changed.size(); i++)
+        m_foliageUploads.clear();
+        multiMesh.CollectUploads(m_foliageUploads);
+
+        for(i=0; i<m_foliageUploads.size(); i++)
         {
-            m_FoliageShader->UpdateInstances(context, foliage.instances.data(), foliage.changed[i].first, foliage.changed[i].count);
+            m_FoliageShader->UpdateInstances(context, multiMesh.GetPackedData(), m_foliageUploads[i].first, m_foliageUploads[i].count);
         }
     }
 
-    foliage.changed.clear();
+    multiMesh.ClearDirty();
 
     camera->GetViewMatrix(viewMatrix);
     m_Direct3D->GetProjectionMatrix(projectionMatrix);
-    cameraPosition = camera->GetPosition();
+    XMStoreFloat4x4(&projection, projectionMatrix);
 
-    // Nothing is drawn past the fade distance, so that is the far plane for the test.
-    m_foliageFrustum.ConstructFrustum(viewMatrix, projectionMatrix, foliage.wind.fadeEnd);
+    // Nothing is drawn past the furthest visibility range, so that is the far plane for the test.
+    m_foliageFrustum.ConstructFrustum(viewMatrix, projectionMatrix, foliage.GetMaxDistance());
+
+    params.cameraPosition = camera->GetPosition();
+    params.frustum = &m_foliageFrustum;
+    params.pixelsPerMeter = projection._22 * (float)m_screenHeight * 0.5f;
+    params.lodThreshold = 1.0f;
 
     m_foliageDraws.clear();
-
-    for(i=0; i<foliage.chunks.size(); i++)
-    {
-        const FoliageChunk& chunk = foliage.chunks[i];
-
-        if(chunk.count <= 0 || chunk.model < 0 || chunk.model >= (int)foliage.models.size() || !foliage.models[chunk.model].model)
-        {
-            continue;
-        }
-
-        if(!m_foliageFrustum.CheckSphere(chunk.center.x, chunk.center.y, chunk.center.z, chunk.radius))
-        {
-            continue;
-        }
-
-        // The nearest the chunk gets to the camera (on the ground plane, like the shader) keeps the most instances.
-        dx = chunk.center.x - cameraPosition.x;
-        dz = chunk.center.z - cameraPosition.z;
-        distance = sqrtf(dx * dx + dz * dz) - chunk.radius;
-        if(distance < 0.0f)
-        {
-            distance = 0.0f;
-        }
-
-        keep = FoliageKeepShare(distance, foliage.models[chunk.model].lodDistance, foliage.models[chunk.model].lodMinKeep);
-
-        draw.model = chunk.model;
-        draw.first = chunk.first;
-        draw.count = (int)ceilf((float)chunk.count * keep);
-        draw.distance = distance;
-
-        if(draw.count > chunk.count)
-        {
-            draw.count = chunk.count;
-        }
-
-        m_foliageDraws.push_back(draw);
-    }
+    foliage.Cull(params, m_foliageDraws);
 
     if(m_foliageDraws.empty())
     {
         return true;
     }
 
-    // Grouped by model (one mesh bind each), near to far inside a model so the depth test rejects more hidden blades.
-    std::sort(m_foliageDraws.begin(), m_foliageDraws.end(), [](const FoliageDraw& a, const FoliageDraw& b)
-    {
-        return a.model != b.model ? a.model < b.model : a.distance < b.distance;
-    });
-
     lightPosition = m_ProjectionLight->GetPosition();
 
-    result = m_FoliageShader->Begin(context, viewMatrix, projectionMatrix, cameraPosition,
+    result = m_FoliageShader->Begin(context, viewMatrix, projectionMatrix, params.cameraPosition,
                                     XMFLOAT3(lightPosition.x, lightPosition.y, lightPosition.z),
                                     m_ProjectionLight->GetAmbientColor(), m_ProjectionLight->GetDiffuseColor(),
-                                    foliage.wind, m_BlackWhiteRenderTexture->GetShaderResourceView());
+                                    foliage.GetWind(), m_BlackWhiteRenderTexture->GetShaderResourceView());
     if(!result)
     {
         return false;
     }
 
-    currentModel = -1;
+    currentType = -1;
+    currentLod = -1;
 
     for(i=0; i<m_foliageDraws.size(); i++)
     {
-        if(m_foliageDraws[i].model != currentModel)
-        {
-            currentModel = m_foliageDraws[i].model;
+        const FoliageDraw& draw = m_foliageDraws[i];
 
-            result = m_FoliageShader->SetModel(context, foliage.models[currentModel].model, foliage.models[currentModel].lodDistance,
-                                               foliage.models[currentModel].lodMinKeep);
+        if(draw.type != currentType || draw.lod != currentLod)
+        {
+            currentType = draw.type;
+            currentLod = draw.lod;
+
+            result = m_FoliageShader->SetModel(context, draw.model, foliage.GetType(draw.type));
             if(!result)
             {
                 m_FoliageShader->End(context);
@@ -477,7 +453,7 @@ bool RendererClass::RenderFoliage(CameraClass* camera, FoliageScene& foliage)
             }
         }
 
-        m_FoliageShader->Draw(context, m_foliageDraws[i].first, m_foliageDraws[i].count);
+        m_FoliageShader->Draw(context, draw.first, draw.count);
     }
 
     m_FoliageShader->End(context);

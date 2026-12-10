@@ -10,6 +10,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <functional>
+#include <unordered_map>
 #include <memory>
 #include <string>
 #include <utility>

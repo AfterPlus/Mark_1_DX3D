@@ -5,6 +5,7 @@
 #include <map>
 #include <vector>
 #include "RendererClass.h"
+#include "Foliage/FoliageSystem.h"
 #include "TextureClass.h"
 #include "Road.h"
 
@@ -15,7 +16,8 @@
 // The grass is kept in chunks (CHUNK_LENGTH metres of road on one side, split into bands of distance from the road).
 // A chunk is built once when it comes into range and dropped when it leaves, so driving only ever builds the few new
 // chunks. Each chunk owns a fixed-size slot of the instance buffer, so a new chunk is written into a free slot and only
-// that slot is uploaded to the GPU. The renderer culls and thins each band (see RendererClass::RenderFoliage).
+// that slot is uploaded to the GPU (FoliageMultiMesh dirty regions). The engine's FoliageSystem culls, fades and thins
+// each band.
 class Foliage
 {
 public:
@@ -35,13 +37,13 @@ public:
     // Advances the wind.
     void Update(float dt);
 
-    // nullptr when there is nothing to draw. Not const: the renderer clears the scene's list of changed instances.
-    FoliageScene* GetScene();
+    // nullptr when there is nothing to draw. Not const: the renderer uploads and clears the multimesh's dirty regions.
+    FoliageSystem* GetSystem();
 
 private:
     enum { TYPE_COUNT = 6, BAND_COUNT = 3 };
 
-    struct FoliageType
+    struct GrassType
     {
         const char* name;       // Resources/Models/<name>.txt
         float density;          // tufts per metre of road, per side
@@ -56,20 +58,21 @@ private:
     // bounding sphere, so the near band and the far band are culled and thinned separately.
     struct Chunk
     {
-        int slot;                                   // its part of m_scene.instances: [slot * m_slotSize, ...)
-        int first[BAND_COUNT][TYPE_COUNT];          // where each band / model starts in m_scene.instances ...
+        int slot;                                   // its part of the multimesh: [slot * m_slotSize, ...)
+        int first[BAND_COUNT][TYPE_COUNT];          // where each band / model starts in the multimesh ...
         int count[BAND_COUNT][TYPE_COUNT];          // ... and how many (sorted by lodRank)
-        XMFLOAT3 center[BAND_COUNT];
-        float radius[BAND_COUNT];
+        FoliageBounds bounds[BAND_COUNT];           // roots and tips, grown for the widest tuft and the wind lean
     };
 
     void BuildChunk(const Road& road, const GroundHeight& groundHeight, int slice, int side, Chunk& chunk);
     void PlaceCell(const Road& road, const GroundHeight& groundHeight, int cell, int side);
     int AllocateSlot();
-    void UpdateChunkList();
+    void AddSystemChunks(int key, const Chunk& chunk);
+    void RemoveSystemChunks(int key);
+    static uint64_t SystemChunkKey(int key, int band, int type);
 
 private:
-    FoliageType m_types[TYPE_COUNT];
+    GrassType m_types[TYPE_COUNT];
     TextureClass m_texture;
     bool m_textureLoaded;
     bool m_ready;
@@ -77,6 +80,6 @@ private:
     int m_slotSize;                     // most instances one chunk can have
     std::vector<int> m_freeSlots;
     std::vector<FoliageInstance> m_build[BAND_COUNT][TYPE_COUNT];   // scratch space while a chunk is built
-    FoliageScene m_scene;
+    FoliageSystem m_system;
     float m_time;
 };

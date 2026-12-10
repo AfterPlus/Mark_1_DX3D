@@ -23,9 +23,11 @@ static const float WIND_STRENGTH = 0.28f;
 static const float WIND_SPEED = 1.8f;
 
 // Far grass shrinks away between these distances from the camera. The grass is placed up to GRASS_AHEAD (DrivingGame.cpp)
-// metres in front of the car, and the camera is ~9 m behind the car, so FADE_END must stay below GRASS_AHEAD + 9.
-static const float FADE_START = 290.0f;         // must stay below FADE_END
-static const float FADE_END = 360.0f;
+// metres in front of the car, and the camera is ~9 m behind the car, so VISIBILITY_END + VISIBILITY_MARGIN must stay below
+// GRASS_AHEAD + 9.
+// The grass dithers out over [VISIBILITY_END - VISIBILITY_MARGIN, VISIBILITY_END + VISIBILITY_MARGIN] (290 .. 360 m).
+static const float VISIBILITY_END = 325.0f;
+static const float VISIBILITY_MARGIN = 35.0f;
 
 // Level of detail: past a model's lodDistance only (lodDistance / distance)^2 of its instances are drawn, never less
 // than the model's lodMinKeep, and the ones left are made up to LOD_MAX_WIDEN times wider to fill the gaps.
@@ -84,7 +86,7 @@ Foliage::Foliage()
     // name, tufts per metre per side, height range (m), width scale range, LOD distance (m), LOD min share.
     // Clumps are ~10x the triangles of a blade, so they thin out closer and almost vanish far away; the cheap blades
     // carry the far field.
-    FoliageType types[TYPE_COUNT] =
+    GrassType types[TYPE_COUNT] =
     {
         { "grass_clump_01",  60.0f, 0.35f, 0.85f, 0.8f, 1.3f, 14.0f, 0.01f, nullptr },
         { "grass_clump_02",  60.0f, 0.30f, 0.75f, 0.8f, 1.3f, 14.0f, 0.01f, nullptr },
@@ -125,8 +127,6 @@ bool Foliage::Initialize(RendererClass* renderer)
     loaded = 0;
     m_slotSize = 0;
 
-    m_scene.models.resize(TYPE_COUNT);
-
     for(i=0; i<TYPE_COUNT; i++)
     {
         sprintf_s(filename, "Resources/Models/%s.txt", m_types[i].name);
@@ -147,9 +147,22 @@ bool Foliage::Initialize(RendererClass* renderer)
             m_slotSize += ((int)m_types[i].density + 1) * CHUNK_CELLS;
         }
 
-        m_scene.models[i].model = m_types[i].model;
-        m_scene.models[i].lodDistance = m_types[i].lodDistance;
-        m_scene.models[i].lodMinKeep = m_types[i].lodMinKeep;
+        // One engine foliage type per model, in the same order (type index = model index). A single LOD: the tufts
+        // are a handful of triangles, the density thinning does the far-field work.
+        {
+            ::FoliageType type;
+
+            type.lods[0].model = m_types[i].model;
+            type.lods[0].edgeLength = 0.0f;
+            type.lodCount = m_types[i].model ? 1 : 0;
+            type.lodDistance = m_types[i].lodDistance;
+            type.lodMinKeep = m_types[i].lodMinKeep;
+            type.visibilityEnd = VISIBILITY_END;
+            type.visibilityEndMargin = VISIBILITY_MARGIN;
+            type.fadeMode = FoliageFadeMode::Self;
+
+            m_system.AddType(type);
+        }
     }
 
     m_ready = loaded > 0;
@@ -165,10 +178,7 @@ void Foliage::Shutdown()
 
     m_chunks.clear();
     m_freeSlots.clear();
-    m_scene.models.clear();
-    m_scene.instances.clear();
-    m_scene.chunks.clear();
-    m_scene.changed.clear();
+    m_system = FoliageSystem();
 
     for(i=0; i<TYPE_COUNT; i++)
     {
@@ -193,7 +203,6 @@ void Foliage::Rebuild(const Road& road, float startS, float endS, const GroundHe
 {
     std::map<int, Chunk>::iterator it;
     int firstSlice, lastSlice, slice, side, key;
-    bool changed;
 
     if(!m_ready)
     {
@@ -214,8 +223,6 @@ void Foliage::Rebuild(const Road& road, float startS, float endS, const GroundHe
     firstSlice = (int)ceilf(startS / CHUNK_LENGTH);
     lastSlice = (int)floorf(endS / CHUNK_LENGTH) - 1;
 
-    changed = false;
-
     // Drop what is out of range ...
     for(it = m_chunks.begin(); it != m_chunks.end(); )
     {
@@ -223,9 +230,9 @@ void Foliage::Rebuild(const Road& road, float startS, float endS, const GroundHe
 
         if(slice < firstSlice || slice > lastSlice)
         {
+            RemoveSystemChunks(it->first);
             m_freeSlots.push_back(it->second.slot);
             it = m_chunks.erase(it);
-            changed = true;
         }
         else
         {
@@ -246,18 +253,13 @@ void Foliage::Rebuild(const Road& road, float startS, float endS, const GroundHe
 
                 chunk.slot = AllocateSlot();
                 BuildChunk(road, groundHeight, slice, side, chunk);
-                changed = true;
+                AddSystemChunks(key, chunk);
             }
         }
     }
-
-    if(changed)
-    {
-        UpdateChunkList();
-    }
 }
 
-// A free slot of the instance buffer, or a new one at the end (which makes the renderer upload everything once).
+// A free slot of the multimesh, or a new one at the end (a resize: the renderer uploads everything once).
 int Foliage::AllocateSlot()
 {
     int slot;
@@ -269,16 +271,16 @@ int Foliage::AllocateSlot()
         return slot;
     }
 
-    slot = (int)(m_scene.instances.size() / m_slotSize);
-    m_scene.instances.resize((size_t)(slot + 1) * m_slotSize);
+    slot = m_system.GetMultiMesh().GetInstanceCount() / m_slotSize;
+    m_system.GetMultiMesh().Resize((slot + 1) * m_slotSize);
 
     return slot;
 }
 
 void Foliage::BuildChunk(const Road& road, const GroundHeight& groundHeight, int slice, int side, Chunk& chunk)
 {
-    FoliageRange range;
     XMFLOAT3 low, high;
+    float grow;
     float top;
     int cell, band, type, next;
     size_t i;
@@ -316,7 +318,8 @@ void Foliage::BuildChunk(const Road& road, const GroundHeight& groundHeight, int
             chunk.count[band][type] = (int)list.size();
             if(!list.empty())
             {
-                memcpy(&m_scene.instances[next], list.data(), sizeof(FoliageInstance) * list.size());
+                // Packed into the multimesh; only the touched 512-instance regions go to the GPU.
+                m_system.GetMultiMesh().SetInstances(next, list.data(), (int)list.size());
             }
             next += (int)list.size();
 
@@ -334,25 +337,18 @@ void Foliage::BuildChunk(const Road& road, const GroundHeight& groundHeight, int
 
         if(low.x > high.x)
         {
-            chunk.center[band] = XMFLOAT3(0.0f, 0.0f, 0.0f);
-            chunk.radius[band] = 0.0f;
+            chunk.bounds[band].minimum = XMFLOAT3(0.0f, 0.0f, 0.0f);
+            chunk.bounds[band].maximum = XMFLOAT3(0.0f, 0.0f, 0.0f);
             continue;
         }
 
-        // Roots' box, raised by the tallest tuft; the margin covers the widest (LOD-widened) tuft and the wind lean.
+        // Custom AABB (B7): the roots' box, raised by the tallest tuft and grown by the widest (LOD-widened) tuft and
+        // the wind lean.
         high.y += top;
+        grow = top * LOD_MAX_WIDEN;
 
-        chunk.center[band] = XMFLOAT3((low.x + high.x) * 0.5f, (low.y + high.y) * 0.5f, (low.z + high.z) * 0.5f);
-        chunk.radius[band] = 0.5f * sqrtf((high.x - low.x) * (high.x - low.x) + (high.y - low.y) * (high.y - low.y) +
-                                          (high.z - low.z) * (high.z - low.z)) + top * LOD_MAX_WIDEN;
-    }
-
-    // Only this slot needs to go to the GPU.
-    range.first = chunk.slot * m_slotSize;
-    range.count = next - range.first;
-    if(range.count > 0)
-    {
-        m_scene.changed.push_back(range);
+        chunk.bounds[band].minimum = XMFLOAT3(low.x - grow, low.y - grow, low.z - grow);
+        chunk.bounds[band].maximum = XMFLOAT3(high.x + grow, high.y + grow, high.z + grow);
     }
 }
 
@@ -426,34 +422,45 @@ void Foliage::PlaceCell(const Road& road, const GroundHeight& groundHeight, int 
     }
 }
 
-// The renderer's list of what to draw: one FoliageChunk per chunk, band and model. Small; the instances stay in place.
-void Foliage::UpdateChunkList()
+uint64_t Foliage::SystemChunkKey(int key, int band, int type)
 {
-    std::map<int, Chunk>::iterator it;
+    return ((uint64_t)(uint32_t)key << 16) | ((uint64_t)band << 8) | (uint64_t)type;
+}
+
+// The engine's chunks: one per chunk, band and model. Small; the instances stay in place in the multimesh.
+void Foliage::AddSystemChunks(int key, const Chunk& chunk)
+{
     FoliageChunk entry;
     int band, type;
 
-    m_scene.chunks.clear();
-
-    for(it = m_chunks.begin(); it != m_chunks.end(); ++it)
+    for(band=0; band<BAND_COUNT; band++)
     {
-        for(band=0; band<BAND_COUNT; band++)
+        for(type=0; type<TYPE_COUNT; type++)
         {
-            for(type=0; type<TYPE_COUNT; type++)
+            if(chunk.count[band][type] == 0)
             {
-                if(it->second.count[band][type] == 0)
-                {
-                    continue;
-                }
-
-                entry.model = type;
-                entry.first = it->second.first[band][type];
-                entry.count = it->second.count[band][type];
-                entry.center = it->second.center[band];
-                entry.radius = it->second.radius[band];
-
-                m_scene.chunks.push_back(entry);
+                continue;
             }
+
+            entry.type = type;
+            entry.first = chunk.first[band][type];
+            entry.count = chunk.count[band][type];
+            entry.bounds = chunk.bounds[band];
+
+            m_system.SetChunk(SystemChunkKey(key, band, type), entry);
+        }
+    }
+}
+
+void Foliage::RemoveSystemChunks(int key)
+{
+    int band, type;
+
+    for(band=0; band<BAND_COUNT; band++)
+    {
+        for(type=0; type<TYPE_COUNT; type++)
+        {
+            m_system.RemoveChunk(SystemChunkKey(key, band, type));
         }
     }
 }
@@ -466,16 +473,16 @@ void Foliage::Update(float dt)
 
     angle = WIND_ANGLE + WIND_ANGLE_DRIFT * sinf(m_time * 0.04f);
 
-    m_scene.wind.direction = XMFLOAT2(cosf(angle), sinf(angle));
-    m_scene.wind.strength = WIND_STRENGTH;
-    m_scene.wind.speed = WIND_SPEED;
-    m_scene.wind.time = m_time;
-    m_scene.wind.fadeStart = FADE_START;
-    m_scene.wind.fadeEnd = FADE_END;
-    m_scene.wind.lodMaxWiden = LOD_MAX_WIDEN;
+    FoliageWind& wind = m_system.GetWind();
+
+    wind.direction = XMFLOAT2(cosf(angle), sinf(angle));
+    wind.strength = WIND_STRENGTH;
+    wind.speed = WIND_SPEED;
+    wind.time = m_time;
+    wind.lodMaxWiden = LOD_MAX_WIDEN;
 }
 
-FoliageScene* Foliage::GetScene()
+FoliageSystem* Foliage::GetSystem()
 {
-    return m_ready ? &m_scene : nullptr;
+    return m_ready ? &m_system : nullptr;
 }

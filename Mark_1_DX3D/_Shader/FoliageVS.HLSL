@@ -11,17 +11,20 @@ cbuffer FrameBuffer : register(b0)
     float windStrength;     // how far the tips lean (in blade heights)
     float2 windDirection;   // XZ, normalised
     float windSpeed;        // wave speed
-    float fadeStart;        // metres from the camera where the grass starts to shrink away
-    float fadeEnd;          // ... and where it is gone
     float lodMaxWiden;      // how much wider the kept far instances may get
-    float2 padding;
 };
 
-cbuffer ModelBuffer : register(b1)
+// Per foliage type (FoliageType on the CPU).
+cbuffer TypeBuffer : register(b1)
 {
-    float lodDistance;      // all instances of this model are drawn up to here, then they thin out ...
+    float lodDistance;      // all instances of this type are drawn up to here, then they thin out ...
     float lodMinKeep;       // ... but never below this share
-    float2 modelPadding;
+    float fadeEnabled;      // 1 = dithered fade over the visibility margins, 0 = hard cut (done by the CPU cull)
+    float typePadding;
+    float visibilityBegin;          // 0 = from the camera on
+    float visibilityBeginMargin;
+    float visibilityEnd;            // 0 = no far limit
+    float visibilityEndMargin;
 };
 
 struct VertexInputType
@@ -32,8 +35,8 @@ struct VertexInputType
 
     // Per instance.
     float4 rootYaw : TEXCOORD1;     // xyz = root on the ground, w = rotation around Y (radians)
-    float4 shape : TEXCOORD2;       // x = height, y = width scale, z = wind phase, w = stiffness (0 = rigid, 1 = soft)
-    float4 tintRank : TEXCOORD3;    // rgb = colour multiplier, a = LOD rank (0..1)
+    float4 shape : TEXCOORD2;       // half4: x = height, y = width scale, z = wind phase, w = LOD rank (0..1)
+    float4 tintStiff : TEXCOORD3;   // unorm8: rgb = colour multiplier / 2, a = stiffness (0 = rigid, 1 = soft)
 };
 
 struct PixelInputType
@@ -45,6 +48,7 @@ struct PixelInputType
     float3 tint : TEXCOORD2;
     float height : TEXCOORD3;       // 0 at the root, 1 at the tip
     float4 rootPosition : TEXCOORD4;    // the root on screen (clip space): where the pixel shader looks up the shadow
+    nointerpolation float fade : TEXCOORD5; // 1 = fully there, 0 = gone (dithered away in the pixel shader)
 };
 
 PixelInputType FoliageVertexShader(VertexInputType input)
@@ -52,15 +56,28 @@ PixelInputType FoliageVertexShader(VertexInputType input)
     PixelInputType output;
     float3 root, local, worldPosition, normal, offset;
     float2 perpendicular;
-    float s, c, height, distance, fade, keep, widen, along, gust, wave, flutter, lean, bend, size, width;
+    float s, c, height, distance, fade, keep, widen, along, gust, wave, flutter, lean, bend, size, width, stiffness;
 
     root = input.rootYaw.xyz;
     height = input.position.y;
 
-    distance = length(root.xz - cameraPosition.xz);
+    distance = length(root - cameraPosition);
 
-    // Shrink the far grass to nothing instead of letting it pop in at the end of the placed area.
-    fade = saturate((fadeEnd - distance) / max(fadeEnd - fadeStart, 0.001f));
+    // Visibility range fade (B8, fade mode Self): over [end - margin, end + margin] the instance dithers out instead
+    // of popping. The size stays; the pixel shader drops a growing share of its pixels.
+    fade = 1.0f;
+    if(fadeEnabled > 0.5f)
+    {
+        if(visibilityEnd > 0.0f)
+        {
+            fade *= 1.0f - smoothstep(visibilityEnd - visibilityEndMargin, visibilityEnd + visibilityEndMargin, distance);
+        }
+
+        if(visibilityBegin > 0.0f)
+        {
+            fade *= smoothstep(visibilityBegin - visibilityBeginMargin, visibilityBegin + visibilityBeginMargin, distance);
+        }
+    }
 
     // Level of detail (same formula as FoliageKeepShare on the CPU): further away only the instances with a low rank
     // are kept, and those get wider so the field still looks full. Instances near the cut shrink out smoothly.
@@ -70,10 +87,11 @@ PixelInputType FoliageVertexShader(VertexInputType input)
         keep = max((lodDistance / distance) * (lodDistance / distance), lodMinKeep);
     }
 
-    fade *= saturate((keep - input.tintRank.a) / max(keep * 0.3f, 0.001f));
+    fade *= saturate((keep - input.shape.w) / max(keep * 0.3f, 0.001f));
     widen = min(rsqrt(keep), lodMaxWiden);
 
-    size = input.shape.x * fade;
+    stiffness = input.tintStiff.a;
+    size = input.shape.x;
     width = input.shape.y * widen;
 
     // Size, then rotation around Y (same as XMMatrixRotationY).
@@ -93,7 +111,7 @@ PixelInputType FoliageVertexShader(VertexInputType input)
     flutter = sin(time * 6.5f + input.shape.z * 3.0f + height * 4.0f) * 0.05f;
 
     lean = windStrength * (0.25f + 0.75f * gust) + wave * windStrength * (0.3f + 0.4f * gust);
-    bend = height * height * input.shape.w;
+    bend = height * height * stiffness;
 
     perpendicular = float2(-windDirection.y, windDirection.x);
     offset.xz = (windDirection * lean + perpendicular * flutter * windStrength) * bend;
@@ -116,7 +134,8 @@ PixelInputType FoliageVertexShader(VertexInputType input)
     output.normal = normalize(lerp(normalize(normal), float3(0.0f, 1.0f, 0.0f), 0.65f));
 
     output.lightPos = normalize(lightPosition - worldPosition);
-    output.tint = input.tintRank.rgb;
+    output.tint = input.tintStiff.rgb * 2.0f;
+    output.fade = fade;
     output.height = height;
 
     return output;

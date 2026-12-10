@@ -19,8 +19,8 @@ static const float HIT_LIFT = 0.35f;                // upward tilt of the contac
 static const float BUMPER_HEIGHT_SHARE = 0.3f;      // where on the car's height the post is struck (low: the bumper)
 
 // ---- Loose posts ---------------------------------------------------------------------------------------------
-static const float LINEAR_DAMPING = 0.9f;           // velocity kept per second (air drag)
-static const float ANGULAR_DAMPING = 0.6f;
+static const float LINEAR_DAMPING = 0.105f;         // 1/s, RigidBody damping (v *= 1 - dt * k): ~10% of the speed lost per second (air drag)
+static const float ANGULAR_DAMPING = 0.51f;         // 1/s: ~40% of the spin lost per second
 static const float GROUND_RESTITUTION = 0.3f;
 static const float GROUND_BOUNCE_SPEED = 1.5f;      // m/s: slower impacts do not bounce (stops the post buzzing on the ground)
 static const float GROUND_FRICTION = 0.6f;

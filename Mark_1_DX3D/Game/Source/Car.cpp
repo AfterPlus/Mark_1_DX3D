@@ -88,7 +88,7 @@ Car::Car()
     m_body->SetInertiaTensor(tensor);
 
     // Damping factor 1 = none (the tyres and air drag below do the slowing down).
-    m_body->SetDamping(1.0f, 0.4f);     // yaw damping: stops a slide from turning into a spin
+    m_body->SetDamping(0.0f, 0.92f);    // 1/s (v *= 1 - dt * k): no linear drag here, yaw damping stops a slide from turning into a spin
     m_body->SetCanRest(false);
     m_body->SetGravity(0.0f, -GRAVITY, 0.0f);
 

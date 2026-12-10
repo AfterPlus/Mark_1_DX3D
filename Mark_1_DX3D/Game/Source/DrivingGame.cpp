@@ -372,7 +372,7 @@ bool DrivingGame::GetHudLine(int index, char* text, int size)
 
 bool DrivingGame::Render()
 {
-    return m_Renderer->RenderScene(m_Camera, m_Items, m_Foliage.GetScene());
+    return m_Renderer->RenderScene(m_Camera, m_Items, m_Foliage.GetSystem());
 }
 
 // Offset in metres (du across, dv along the road) added to the ground's texture coordinates at (s, lateral). It only
