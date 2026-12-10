@@ -217,6 +217,14 @@ FoliageSystem::FoliageSystem()
     m_wind.speed = 1.0f;
     m_wind.time = 0.0f;
     m_wind.lodMaxWiden = 1.0f;
+
+    for(int i=0; i<MAX_INTERACTORS; i++)
+    {
+        m_interactors[i].position = XMFLOAT3(0.0f, 0.0f, 0.0f);
+        m_interactors[i].radius = 1.0f;
+        m_interactors[i].strength = 0.0f;
+    }
+
     m_visibleChunks = 0;
     m_drawnInstances = 0;
 }
@@ -433,3 +441,11 @@ void FoliageSystem::Cull(const FoliageCullParams& params, std::vector<FoliageDra
     });
 }
 #pragma endregion
+
+void FoliageSystem::SetInteractor(int index, const FoliageInteractor& interactor)
+{
+    if(index >= 0 && index < MAX_INTERACTORS)
+    {
+        m_interactors[index] = interactor;
+    }
+}

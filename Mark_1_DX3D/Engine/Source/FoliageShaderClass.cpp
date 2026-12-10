@@ -171,7 +171,7 @@ void FoliageShaderClass::UpdateInstances(ID3D11DeviceContext* deviceContext, con
 
 bool FoliageShaderClass::Begin(ID3D11DeviceContext* deviceContext, XMMATRIX viewMatrix, XMMATRIX projectionMatrix,
                                XMFLOAT3 cameraPosition, XMFLOAT3 lightPosition, XMFLOAT4 ambientColor, XMFLOAT4 diffuseColor,
-                               const FoliageWind& wind, ID3D11ShaderResourceView* shadowTexture)
+                               const FoliageWind& wind, const FoliageInteractor* interactors, ID3D11ShaderResourceView* shadowTexture)
 {
     D3D11_MAPPED_SUBRESOURCE mappedResource;
     FrameBufferType* frame;
@@ -196,6 +196,15 @@ bool FoliageShaderClass::Begin(ID3D11DeviceContext* deviceContext, XMMATRIX view
     frame->windDirection = wind.direction;
     frame->windSpeed = wind.speed;
     frame->lodMaxWiden = wind.lodMaxWiden;
+
+    for(int i=0; i<FoliageSystem::MAX_INTERACTORS; i++)
+    {
+        const FoliageInteractor& interactor = interactors[i];
+        float* strength = &frame->interactorStrength[i / 4].x;
+
+        frame->interactors[i] = XMFLOAT4(interactor.position.x, interactor.position.y, interactor.position.z, interactor.radius);
+        strength[i % 4] = interactor.strength;
+    }
 
     deviceContext->Unmap(m_frameBuffer, 0);
 

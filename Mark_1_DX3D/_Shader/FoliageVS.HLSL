@@ -12,6 +12,8 @@ cbuffer FrameBuffer : register(b0)
     float2 windDirection;   // XZ, normalised
     float windSpeed;        // wave speed
     float lodMaxWiden;      // how much wider the kept far instances may get
+    float4 interactors[8];          // things pushing the grass aside (the car and its trail): xyz = position, w = radius
+    float4 interactorStrength[2];   // 0..1 each, 0 = unused
 };
 
 // Per foliage type (FoliageType on the CPU).
@@ -49,6 +51,7 @@ struct PixelInputType
     float height : TEXCOORD3;       // 0 at the root, 1 at the tip
     float4 rootPosition : TEXCOORD4;    // the root on screen (clip space): where the pixel shader looks up the shadow
     nointerpolation float fade : TEXCOORD5; // 1 = fully there, 0 = gone (dithered away in the pixel shader)
+    float gust : TEXCOORD6;                 // how hard the gust is pressing here (0..1): the pixel shader brightens the tips
 };
 
 PixelInputType FoliageVertexShader(VertexInputType input)
@@ -119,6 +122,35 @@ PixelInputType FoliageVertexShader(VertexInputType input)
 
     worldPosition = root + local + offset * size;
 
+    // Pushed aside: every interactor near the root bends the blade away from it and flattens it (the higher up the
+    // blade, the more). Strongest when the root is right under the interactor.
+    {
+        float2 away = float2(0.0f, 0.0f);
+        float press = 0.0f;
+        int i;
+
+        [unroll]
+        for(i=0; i<8; i++)
+        {
+            float strength = interactorStrength[i / 4][i % 4];
+            float2 delta = root.xz - interactors[i].xz;
+            float reach = length(delta);
+            float push = saturate(1.0f - reach / interactors[i].w) * strength * step(abs(root.y - interactors[i].y), 2.5f);
+
+            away += (delta / max(reach, 0.05f)) * push;
+            press = max(press, push);
+        }
+
+        if(press > 0.0f)
+        {
+            float2 direction = away / max(length(away), 0.001f);
+            float lift = height * size;
+
+            worldPosition.xz += direction * lift * press * 0.95f;
+            worldPosition.y -= lift * press * 0.7f;
+        }
+    }
+
     output.position = mul(float4(worldPosition, 1.0f), viewMatrix);
     output.position = mul(output.position, projectionMatrix);
 
@@ -136,6 +168,7 @@ PixelInputType FoliageVertexShader(VertexInputType input)
     output.lightPos = normalize(lightPosition - worldPosition);
     output.tint = input.tintStiff.rgb * 2.0f;
     output.fade = fade;
+    output.gust = gust;
     output.height = height;
 
     return output;

@@ -427,7 +427,7 @@ bool RendererClass::RenderFoliage(CameraClass* camera, FoliageSystem& foliage)
     result = m_FoliageShader->Begin(context, viewMatrix, projectionMatrix, params.cameraPosition,
                                     XMFLOAT3(lightPosition.x, lightPosition.y, lightPosition.z),
                                     m_ProjectionLight->GetAmbientColor(), m_ProjectionLight->GetDiffuseColor(),
-                                    foliage.GetWind(), m_BlackWhiteRenderTexture->GetShaderResourceView());
+                                    foliage.GetWind(), foliage.GetInteractors(), m_BlackWhiteRenderTexture->GetShaderResourceView());
     if(!result)
     {
         return false;

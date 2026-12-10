@@ -59,6 +59,15 @@ struct FoliageWind
     float lodMaxWiden;      // thinned-out instances get up to this much wider, so the far field still looks full
 };
 
+// Something that pushes the grass aside (the car, and the trail it leaves): the blades within `radius` of `position`
+// bend away from it and flatten, by up to `strength` (0..1). Done in the vertex shader, no CPU cost per instance.
+struct FoliageInteractor
+{
+    XMFLOAT3 position;
+    float radius;
+    float strength;
+};
+
 struct FoliageRange
 {
     int first, count;
@@ -207,6 +216,11 @@ public:
     FoliageWind& GetWind() { return m_wind; }
     const FoliageWind& GetWind() const { return m_wind; }
 
+    static const int MAX_INTERACTORS = 8;
+    // Slot 0..MAX_INTERACTORS-1; strength 0 = unused.
+    void SetInteractor(int index, const FoliageInteractor& interactor);
+    const FoliageInteractor* GetInteractors() const { return m_interactors; }
+
     // Chunks are kept under a key of the owner's choice, so their visibility state survives other chunks coming and going.
     void SetChunk(uint64_t key, const FoliageChunk& chunk);
     void RemoveChunk(uint64_t key);
@@ -234,6 +248,7 @@ private:
     std::unordered_map<uint64_t, ChunkState> m_chunks;
     FoliageMultiMesh m_multiMesh;
     FoliageWind m_wind;
+    FoliageInteractor m_interactors[MAX_INTERACTORS];
     int m_visibleChunks;
     int m_drawnInstances;
 };

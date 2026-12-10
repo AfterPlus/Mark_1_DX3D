@@ -34,8 +34,9 @@ public:
     // Makes sure the grass exists between road distances startS and endS (builds new chunks, drops old ones).
     void Rebuild(const Road& road, float startS, float endS, const GroundHeight& groundHeight);
 
-    // Advances the wind.
-    void Update(float dt);
+    // Advances the wind, and pushes the grass aside around the car (carPosition = its base, heading in radians) and
+    // along the trail it leaves.
+    void Update(float dt, const XMFLOAT3& carPosition, float carHeading);
 
     // nullptr when there is nothing to draw. Not const: the renderer uploads and clears the multimesh's dirty regions.
     FoliageSystem* GetSystem();
@@ -82,4 +83,10 @@ private:
     std::vector<FoliageInstance> m_build[BAND_COUNT][TYPE_COUNT];   // scratch space while a chunk is built
     FoliageSystem m_system;
     float m_time;
+
+    // Where the car has been: these points keep the grass flattened for a while after it has passed.
+    enum { TRAIL_POINTS = 5 };
+    XMFLOAT3 m_trail[TRAIL_POINTS];
+    float m_trailStrength[TRAIL_POINTS];
+    int m_trailNext;
 };

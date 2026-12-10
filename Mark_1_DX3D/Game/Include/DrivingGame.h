@@ -1,6 +1,7 @@
 #pragma once
 
 #include <vector>
+#include <memory>
 #include "Game.h"
 #include "CameraClass.h"
 #include "ModelClass.h"
@@ -9,6 +10,7 @@
 #include "DriftScore.h"
 #include "Foliage.h"
 #include "Fence.h"
+#include "Physics/PhysicsFramework.h"
 
 // Drift Horizon: an endless winding road, a car that steers across it and slides in the bends.
 class DrivingGame : public Game
@@ -32,6 +34,7 @@ private:
     void Restart();
     void UpdateCamera(float dt);
     void UpdateLight();
+    void UpdateTerrain(bool force);
     float GetCarHeight() const;
     float GetCarDrawScale() const;
 
@@ -45,6 +48,16 @@ private:
     ModelClass* m_GroundModel;
 
     Road m_Road;
+
+    // Everything physical lives here: the car's chassis (carried by its RaycastVehicle), the fence posts, and a static
+    // heightfield of the terrain around the car (re-centred as the car moves). Declared before the car and the fence so
+    // it outlives them.
+    Physics::PhysicsWorld m_World;
+    std::shared_ptr<Physics::Transform> m_terrainTransform;
+    std::shared_ptr<Physics::RigidBody> m_terrainBody;
+    int m_terrainId;
+    float m_terrainCenterX, m_terrainCenterZ;
+
     Car m_Car;
     DriftScore m_Score;
     Foliage m_Foliage;
@@ -57,5 +70,6 @@ private:
     float m_meshStart;                  // road distance where the current road / ground meshes begin
     bool m_meshBuilt;
     float m_cameraYaw;                  // radians, smoothed
+    float m_cameraHeight;               // car height, smoothed (the suspension bobs the car; the camera should not)
     bool m_restartWasDown;              // R key state last frame, so one press = one restart
 };

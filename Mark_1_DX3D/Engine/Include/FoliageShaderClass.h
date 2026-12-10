@@ -28,6 +28,8 @@ private:
         XMFLOAT2 windDirection;
         float windSpeed;
         float lodMaxWiden;
+        XMFLOAT4 interactors[FoliageSystem::MAX_INTERACTORS];          // xyz = position, w = radius
+        XMFLOAT4 interactorStrength[FoliageSystem::MAX_INTERACTORS / 4];
     };
 
     // Per foliage type: density thinning and the visibility range the shader fades over.
@@ -63,7 +65,7 @@ public:
 
     bool Begin(ID3D11DeviceContext*, XMMATRIX viewMatrix, XMMATRIX projectionMatrix,
                XMFLOAT3 cameraPosition, XMFLOAT3 lightPosition, XMFLOAT4 ambientColor, XMFLOAT4 diffuseColor,
-               const FoliageWind& wind, ID3D11ShaderResourceView* shadowTexture);
+               const FoliageWind& wind, const FoliageInteractor* interactors, ID3D11ShaderResourceView* shadowTexture);
     // Binds the model's mesh and texture and the type's density / visibility settings for the Draw calls that follow.
     bool SetModel(ID3D11DeviceContext*, ModelClass* model, const FoliageType& type);
     // Draws instances [firstInstance, firstInstance + instanceCount) of the uploaded ones as copies of the current model.

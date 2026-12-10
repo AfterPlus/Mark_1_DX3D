@@ -276,7 +276,10 @@ void RaycastVehicle::UpdateTransmission( float dt, float forwardSpeed )
 		}
 	}
 
-	if ( rpm > t.shiftUpRpm && _gear < (int)t.gearRatios.size() && !slipping && rpm >= _previousRpm && _throttle > 0.0f )
+	// At the rev limiter it shifts even with the wheels spinning, or a wheelspinning launch would sit on the limiter.
+	bool atLimiter = rpm >= _settings.engine.maxRpm * 0.97f;
+
+	if ( rpm > t.shiftUpRpm && _gear < (int)t.gearRatios.size() && ( !slipping || atLimiter ) && ( rpm >= _previousRpm || atLimiter ) && _throttle > 0.0f )
 		SetGear( _gear + 1 );
 	else if ( rpm < t.shiftDownRpm && _gear > 1 )
 		SetGear( _gear - 1 );

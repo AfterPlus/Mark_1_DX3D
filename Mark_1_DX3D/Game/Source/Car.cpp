@@ -4,149 +4,441 @@ using Physics::v3df;
 
 // ---- Tuning (SI units). Change these while playing. ----------------------------------------------------------
 static const float MASS = 1200.0f;                  // kg
-static const float HALF_WIDTH = 0.9f;               // for the inertia tensor
-static const float HALF_HEIGHT = 0.5f;
-static const float HALF_LENGTH = 2.0f;
-static const float AXLE_OFFSET = 1.3f;              // distance of each axle from the centre of mass (wheel base 2.6 m)
-static const float GRAVITY = 9.81f;
+static const float INERTIA_HALF_WIDTH = 0.9f;       // box the inertia tensor is taken from (a 4 m car: quick to rotate)
+static const float INERTIA_HALF_HEIGHT = 0.5f;
+static const float INERTIA_HALF_LENGTH = 2.0f;
+static const float CENTER_OF_MASS_HEIGHT = 0.55f;   // above the car's origin (= the ground at rest). Lower = less body roll.
 
-// Engine / brakes / resistance.
-static const float ENGINE_MAX_FORCE = 5500.0f;      // N: traction-control limit at the driven wheels (wheel-spin limit at low speed)
-static const float TOP_SPEED = 55.0f;               // m/s: engine cuts out above this
-static const float BRAKE_FORCE = 11000.0f;          // N, split between the axles
-static const float BRAKE_FRONT_SHARE = 0.65f;
-static const float HANDBRAKE_FORCE = 2000.0f;       // N, rear axle only
-static const float AIR_DRAG = 0.9f;                 // N per (m/s)^2
-static const float ROLLING_RESISTANCE = 180.0f;     // N
+// Collision box of the chassis, the size the car is drawn (the posts hit what the player sees). Its bottom stays clear
+// of the ground; the wheels carry the car.
+static const float BODY_HALF_WIDTH = 1.3f;
+static const float BODY_HALF_HEIGHT = 0.45f;
+static const float BODY_HALF_LENGTH = 2.9f;
+static const float BODY_CENTER_HEIGHT = 1.05f;
 
-// Drivetrain, built like PhysX's vehicle SDK builds it: engine torque curve -> gearbox -> final drive -> wheels,
-// with an automatic gearbox that shifts on engine speed. (Tuned so acceleration matches the old flat power curve.)
+// Wheels: hard points in chassis space (x right, y up, z forward).
+static const float WHEEL_TRACK_HALF = 1.05f;
+static const float WHEEL_FRONT_Z = 1.75f;
+static const float WHEEL_REAR_Z = -1.65f;
+static const float WHEEL_RADIUS = 0.34f;
+static const float HARD_POINT_HEIGHT = 0.59f;       // = suspension length at rest load + radius, so the origin sits on the ground
+
+// Suspension (per kg of chassis mass, Godot's convention). Sag at rest = g / (4 * stiffness) = 5 cm.
+static const float SUSPENSION_STIFFNESS = 45.0f;
+static const float SUSPENSION_REST = 0.30f;
+static const float SUSPENSION_TRAVEL = 0.18f;
+static const float DAMPING_COMPRESSION = 2.6f;      // under-damped a little, so the body visibly settles after a bump
+static const float DAMPING_RELAXATION = 3.4f;
+static const float ANTI_ROLL_FRONT = 12000.0f;      // N per m of left / right compression difference
+static const float ANTI_ROLL_REAR = 14000.0f;       // stiffer rear: the rear lets go first, which is what makes it drift
+
+// Tyres. Grip is the friction coefficient; the surface under the wheel multiplies it (grass = 0.45).
+static const float GRIP_FRONT = 1.25f;
+static const float GRIP_REAR = 1.35f;
+static const float BRAKE_TORQUE_FRONT = 1300.0f;    // N m per wheel
+static const float BRAKE_TORQUE_REAR = 800.0f;
+static const float HANDBRAKE_TORQUE = 3000.0f;      // rear only: enough to lock the wheels -> the rear slides
+static const float STEER_MAX_ANGLE = 0.55f;         // rad of front wheel angle at walking speed
+
+// Engine and drivetrain.
+static const float ENGINE_PEAK_TORQUE = 380.0f;     // N m
 static const float ENGINE_IDLE_RPM = 1000.0f;
 static const float ENGINE_MAX_RPM = 7000.0f;
-static const float ENGINE_PEAK_TORQUE = 365.0f;     // N*m
-static const float ENGINE_LAUNCH_RPM = 2800.0f;     // clutch slip: from a standstill the engine runs at least this fast on the throttle
-static const int   GEAR_COUNT = 6;
-static const float GEAR_RATIOS[GEAR_COUNT] = { 3.6f, 2.2f, 1.55f, 1.15f, 0.92f, 0.76f };
 static const float FINAL_RATIO = 3.9f;
-static const float DRIVETRAIN_EFFICIENCY = 0.9f;
-static const float WHEEL_RADIUS = 0.32f;
-static const float SHIFT_UP_RPM = 6000.0f;
-static const float SHIFT_DOWN_RPM = 2400.0f;
-static const float SHIFT_TIME = 0.18f;              // s with no torque while the gear changes
-static const float SHIFT_LATENCY = 0.5f;            // s before the next change is allowed (stops hunting between gears)
-static const float RPM_RESPONSE = 15.0f;            // 1/s, how quickly the engine speed follows the wheels
+static const float SHIFT_UP_RPM = 6200.0f;
+static const float SHIFT_DOWN_RPM = 2600.0f;
+static const float LIMITED_SLIP_RATIO = 1.6f;
 
-// Weight transfer: accelerating loads the rear axle, braking loads the front. That is what makes the rear step out when you
-// lift off in a corner and what gives you traction on the throttle. (PhysX gets this from its suspension; here it is computed.)
-static const float CG_HEIGHT = 0.5f;                // m
-static const float WEIGHT_TRANSFER_SCALE = 0.7f;    // < 1: arcade-friendly, a real car with this height would transfer more
-static const float LONG_ACCEL_RESPONSE = 10.0f;     // 1/s, smoothing of the acceleration used for the transfer
-static const float LOAD_SENSITIVITY = 0.12f;        // grip per unit load falls a little as the load rises (PhysX's saturating lateral stiffness)
+// Aero and assists.
+static const float AIR_DRAG = 0.9f;                 // N per (m/s)^2
+static const float DOWNFORCE = 0.6f;                // N per (m/s)^2: a little more grip at speed
+static const float YAW_DAMPING_ASSIST = 1500.0f;    // N m per rad/s: stops a slide from turning into a spin too easily
+static const float COUNTER_STEER_ASSIST = 0.25f;    // the front wheels lean toward the direction of travel in a slide
 
-// Tyres. Friction coefficients above 1 are normal for road tyres. MORE GRIP = HIGHER VALUES.
-static const float FRICTION_FRONT = 1.3f;           // front a little below the rear: when you ask too much the FRONT slides first (safe understeer)
-static const float FRICTION_FRONT_DRIFT = 1.2f;     // front grip while the handbrake is held: the drift is tuned for this value, keep it as is
-static const float FRICTION_REAR = 1.5f;
-static const float HANDBRAKE_REAR_FRICTION_SCALE = 0.75f;
-static const float OFFROAD_FRICTION_SCALE = 0.55f;
-static const float OFFROAD_ROLLING_SCALE = 8.0f;
-static const float COMBINED_SLIP = 0.35f;          // how much engine / brake force eats into cornering grip (1 = full friction circle, 0 = none)
-static const float TYRE_STIFFNESS = 8.0f;           // how sharply grip builds up with slip angle (B)
-static const float TYRE_SHAPE = 1.3f;               // >1: grip falls a little after the peak, which is what makes drifting possible (C)
-static const float SLIP_SPEED_SMOOTHING = 2.0f;     // m/s, keeps the slip angle well behaved at walking speed
-
-// Steering.
-static const float STEER_MAX_ANGLE = 0.5f;          // rad of front wheel angle at walking speed
-static const float STEER_LOCK_ACCEL = 14.0f;        // m/s^2: full steering at ANY speed asks for about this much cornering force.
-                                                    // Slightly above what the tyres give (~12-13), so full lock = at / just past the limit.
-static const float DRIFT_STEER_GAIN = 1.2f;        // extra lock allowed per radian of slide angle
+// Steering feel.
+static const float STEER_LOCK_ACCEL = 15.0f;        // m/s^2: full steering at any speed asks for about this much cornering
+static const float DRIFT_STEER_GAIN = 1.2f;         // extra lock allowed per radian of slide angle (to counter-steer)
 static const float STEER_RATE = 7.0f;               // how quickly the wheel follows the keys (1/s)
-static const float STEER_RETURN_RATE = 14.0f;       // ...and how quickly it comes back to centre when you let go (a lazy return makes high speed feel boaty)
-static const float STEER_SLIP_ALLOWANCE = 0.018f;   // rad of extra lock at EVERY speed. Real tyres need roughly this much wheel angle beyond the geometric
-                                                    // one just to make the sideways force; without it the lock at 40 m/s is slightly too small to hold the
-                                                    // tightest bends, the car runs wide and steering feels "dead" at top speed.
+static const float STEER_RETURN_RATE = 14.0f;       // ...and how quickly it returns to centre
+static const float STEER_SLIP_ALLOWANCE = 0.09f;    // rad of extra lock at every speed: a tyre only makes its cornering force at
+                                                    // a slip angle (peak ~10 deg), so the geometric angle alone is not enough
+static const float SLIP_SPEED_SMOOTHING = 2.0f;     // m/s, keeps the slip angle read-out calm at walking speed
 
-// Walls beside the road.
+// Traction control: past this rear slip ratio the throttle is eased off (some wheelspin is left for power slides).
+static const float TRACTION_SLIP_START = 0.25f;
+static const float TRACTION_SLIP_RANGE = 0.5f;
+static const float TRACTION_MIN_THROTTLE = 0.4f;
+
+// Walls beside the road (invisible, as before).
 static const float ROAD_SHOULDER = 8.0f;
 static const float WALL_RESTITUTION = 0.3f;
 static const float WALL_SCRUB = 0.92f;
 
-// Physics runs in fixed steps so tyre forces stay stable whatever the frame rate is.
-static const float FIXED_DT = 1.0f / 120.0f;
-static const int MAX_STEPS_PER_FRAME = 12;
-
 Car::Car()
 {
+    m_world = nullptr;
+    m_road = nullptr;
+    m_bodyId = -1;
+    m_listenerId = -1;
+    m_heading = 0.0f;
+    m_forwardSpeed = 0.0f;
+    m_slipAngle = 0.0f;
+    m_steer = 0.0f;
+    m_s = 0.0f;
+    m_d = 0.0f;
+    m_offRoad = false;
+    m_grounded = false;
+    m_wallHit = false;
+}
+
+Car::~Car()
+{
+    Shutdown();
+}
+
+void Car::Initialize(Physics::PhysicsWorld* world, const Road* road)
+{
     Physics::Matrix3 tensor;
+    Physics::Xform local;
+    Physics::PhysicsMaterial material;
+
+    Shutdown();
+
+    m_world = world;
+    m_road = road;
 
     m_transform = std::make_shared<Physics::Transform>();
     m_body = std::make_shared<Physics::RigidBody>(m_transform);
 
     m_body->SetMass(MASS);
-
-    tensor.SetBlockInertiaTensor(v3df(HALF_WIDTH, HALF_HEIGHT, HALF_LENGTH), MASS);
+    tensor.SetBlockInertiaTensor(v3df(INERTIA_HALF_WIDTH, INERTIA_HALF_HEIGHT, INERTIA_HALF_LENGTH), MASS);
     m_body->SetInertiaTensor(tensor);
+    m_body->SetDamping(0.0f, 0.0f);
+    m_body->SetCanSleep(false);
+    m_body->SetContinuousCollisionDetection(true);
 
-    // Damping factor 1 = none (the tyres and air drag below do the slowing down).
-    m_body->SetDamping(0.0f, 0.92f);    // 1/s (v *= 1 - dt * k): no linear drag here, yaw damping stops a slide from turning into a spin
-    m_body->SetCanRest(false);
-    m_body->SetGravity(0.0f, -GRAVITY, 0.0f);
+    material.friction = 0.4f;       // the body sliding along a post
+    material.bounce = 0.1f;
+    m_body->SetMaterial(material);
 
-    m_yawRate = 0.0f;
-    m_heading = 0.0f;
-    m_forwardSpeed = 0.0f;
-    m_slipAngle = 0.0f;
-    m_steer = 0.0f;
-    m_steerAngle = 0.0f;
-    m_s = 0.0f;
-    m_d = 0.0f;
-    m_offRoad = false;
-    m_accumulator = 0.0f;
-    m_rpm = ENGINE_IDLE_RPM;
-    m_gear = 1;
-    m_shiftTimer = 0.0f;
-    m_gearTimer = 0.0f;
-    m_longAccel = 0.0f;
-    m_wallHit = false;
-    m_grounded = true;
-    m_snapToGround = true;
-    m_groundS = 0.0f;
+    m_bodyId = m_world->AddBody(m_body);
+
+    // Box only for collisions: mass and inertia stay what is set above.
+    local.origin = v3df(0.0f, BODY_CENTER_HEIGHT, 0.0f);
+    m_world->AddShape(m_bodyId, std::make_shared<Physics::BoxShape>(v3df(BODY_HALF_WIDTH, BODY_HALF_HEIGHT, BODY_HALF_LENGTH)), local, false);
+    m_body->SetCenterOfMassLocal(v3df(0.0f, CENTER_OF_MASS_HEIGHT, 0.0f));
+
+    CreateVehicle();
+
+    // The vehicle runs inside every physics step, before forces are integrated (A15.9).
+    m_listenerId = m_world->AddStepListener([this](float dt)
+    {
+        if(m_vehicle)
+        {
+            m_vehicle->Step(dt, [this](const v3df& from, const v3df& direction, float maxDistance, Physics::RayHit& hit)
+            {
+                return CastWheelRay(from, direction, maxDistance, hit);
+            });
+        }
+    });
 
     Reset(0.0f, 0.0f, 0.0f);
 }
 
+void Car::Shutdown()
+{
+    if(m_world)
+    {
+        if(m_listenerId >= 0)
+        {
+            m_world->RemoveStepListener(m_listenerId);
+        }
+
+        if(m_bodyId >= 0)
+        {
+            m_world->RemoveBody(m_bodyId);
+        }
+    }
+
+    m_vehicle.reset();
+    m_body.reset();
+    m_transform.reset();
+    m_listenerId = -1;
+    m_bodyId = -1;
+    m_world = nullptr;
+}
+
+void Car::CreateVehicle()
+{
+    Physics::VehicleSettings settings;
+    Physics::VehicleWheelSettings wheel;
+    Physics::VehicleDifferentialSettings differential;
+    Physics::VehicleAntiRollBar bar;
+    const float xs[4] = { -WHEEL_TRACK_HALF, WHEEL_TRACK_HALF, -WHEEL_TRACK_HALF, WHEEL_TRACK_HALF };
+    const float zs[4] = { WHEEL_FRONT_Z, WHEEL_FRONT_Z, WHEEL_REAR_Z, WHEEL_REAR_Z };
+    int i;
+
+    // Wheels 0 / 1 = front left / right (steered), 2 / 3 = rear left / right (driven, handbrake).
+    for(i=0; i<4; i++)
+    {
+        bool front = i < 2;
+
+        wheel = Physics::VehicleWheelSettings();
+        wheel.connectionPoint = v3df(xs[i], HARD_POINT_HEIGHT, zs[i]);
+        wheel.radius = WHEEL_RADIUS;
+        wheel.suspensionRestLength = SUSPENSION_REST;
+        wheel.suspensionTravel = SUSPENSION_TRAVEL;
+        wheel.suspensionStiffness = SUSPENSION_STIFFNESS;
+        wheel.dampingCompression = DAMPING_COMPRESSION;
+        wheel.dampingRelaxation = DAMPING_RELAXATION;
+        wheel.maxSuspensionForce = 25000.0f;
+        wheel.rollInfluence = 0.35f;
+        wheel.steering = front;
+        wheel.maxSteerAngle = front ? STEER_MAX_ANGLE : 0.0f;
+        wheel.maxBrakeTorque = front ? BRAKE_TORQUE_FRONT : BRAKE_TORQUE_REAR;
+        wheel.maxHandBrakeTorque = front ? 0.0f : HANDBRAKE_TORQUE;
+        wheel.grip = front ? GRIP_FRONT : GRIP_REAR;
+        wheel.inertia = 1.0f;
+        settings.wheels.push_back(wheel);
+    }
+
+    settings.engine.maxTorque = ENGINE_PEAK_TORQUE;
+    settings.engine.minRpm = ENGINE_IDLE_RPM;
+    settings.engine.maxRpm = ENGINE_MAX_RPM;
+    settings.engine.inertia = 0.25f;
+    settings.engine.normalizedTorque.Clear();
+    settings.engine.normalizedTorque.AddPoint(0.00f, 0.35f);
+    settings.engine.normalizedTorque.AddPoint(0.14f, 0.55f);
+    settings.engine.normalizedTorque.AddPoint(0.30f, 0.80f);
+    settings.engine.normalizedTorque.AddPoint(0.50f, 1.00f);
+    settings.engine.normalizedTorque.AddPoint(0.70f, 0.97f);
+    settings.engine.normalizedTorque.AddPoint(0.85f, 0.85f);
+    settings.engine.normalizedTorque.AddPoint(1.00f, 0.60f);
+
+    settings.transmission.mode = Physics::TransmissionMode::Auto;
+    settings.transmission.gearRatios = { 3.6f, 2.2f, 1.55f, 1.15f, 0.92f, 0.76f };
+    settings.transmission.reverseGearRatios = { -3.2f };
+    settings.transmission.switchTime = 0.18f;
+    settings.transmission.clutchReleaseTime = 0.2f;
+    settings.transmission.shiftUpRpm = SHIFT_UP_RPM;
+    settings.transmission.shiftDownRpm = SHIFT_DOWN_RPM;
+    settings.transmission.clutchStrength = 20.0f;
+
+    differential.leftWheel = 2;
+    differential.rightWheel = 3;
+    differential.differentialRatio = FINAL_RATIO;
+    differential.limitedSlipRatio = LIMITED_SLIP_RATIO;
+    settings.differentials.push_back(differential);
+
+    bar.leftWheel = 0;
+    bar.rightWheel = 1;
+    bar.stiffness = ANTI_ROLL_FRONT;
+    settings.antiRollBars.push_back(bar);
+    bar.leftWheel = 2;
+    bar.rightWheel = 3;
+    bar.stiffness = ANTI_ROLL_REAR;
+    settings.antiRollBars.push_back(bar);
+
+    settings.dragCoefficient = AIR_DRAG;
+    settings.downforceCoefficient = DOWNFORCE;
+    settings.yawDampingAssist = YAW_DAMPING_ASSIST;
+    settings.counterSteerAssist = COUNTER_STEER_ASSIST;
+
+    m_vehicle.reset(new Physics::RaycastVehicle(m_body, settings));
+}
+
 void Car::Reset(float x, float z, float heading, float speed, float s)
 {
-    m_body->SetRotation(0.0f, 0.0f, 0.0f);      // no spin
+    float ground;
+
+    if(!m_body)
+    {
+        return;
+    }
+
+    m_s = s;
+    m_d = 0.0f;
+    ground = m_road ? m_road->GetSurfaceHeight(s, 0.0f) : 0.0f;
+
     m_body->SetOrientation(cosf(heading * 0.5f), 0.0f, sinf(heading * 0.5f), 0.0f);
-    m_body->SetPosition(x, 0.0f, z);
+    m_body->SetPosition(x, ground + 0.05f, z);
     m_body->SetVelocity(sinf(heading) * speed, 0.0f, cosf(heading) * speed);
+    m_body->SetRotation(0.0f, 0.0f, 0.0f);
     m_body->ResetForces();
     m_body->CalculateDerivedData();
 
-    m_steer = 0.0f;
-    m_steerAngle = 0.0f;
-    m_s = s;
-    m_d = 0.0f;
-    m_offRoad = false;
-    m_accumulator = 0.0f;
-    m_rpm = ENGINE_IDLE_RPM;
-    m_shiftTimer = 0.0f;
-    m_gearTimer = 0.0f;
-    m_longAccel = 0.0f;
-    m_wallHit = false;
-    m_grounded = true;
-    m_snapToGround = true;      // the road height is not known here: the first step puts the car on it
-    m_groundS = s;
-
-    // Start in the lowest gear that keeps the engine under 5000 rpm at the starting speed.
-    m_gear = 1;
-    while(m_gear < GEAR_COUNT && speed / WHEEL_RADIUS * GEAR_RATIOS[m_gear - 1] * FINAL_RATIO * 9.5493f > 5000.0f)
+    if(m_world)
     {
-        m_gear++;
+        m_world->BodyMoved(m_bodyId);
+        m_world->WakeUp(m_bodyId);
     }
 
+    // A fresh drivetrain: wheels spinning at the starting speed's rate are rebuilt from scratch on the next step.
+    CreateVehicle();
+
+    m_steer = 0.0f;
+    m_wallHit = false;
+
     ReadState();
+}
+
+// Wheel rays hit whatever the world has under them (terrain, loose posts). The terrain's surface type comes from where
+// the hit is relative to the road: asphalt on it, grass beside it.
+bool Car::CastWheelRay(const v3df& from, const v3df& direction, float maxDistance, Physics::RayHit& hit)
+{
+    RoadProjection projection;
+
+    if(!m_world->RayCast(from, direction, maxDistance, hit, m_bodyId))
+    {
+        return false;
+    }
+
+    if(m_road && hit.body && hit.body->GetMode() == Physics::BodyMode::Static)
+    {
+        projection = m_road->Project(hit.position.x, hit.position.z, m_s);
+        hit.material.surface = fabsf(projection.d) > ROAD_HALF_WIDTH ? Physics::SurfaceType::Grass : Physics::SurfaceType::Asphalt;
+    }
+
+    return true;
+}
+
+void Car::SetControls(float dt, const CarControls& controls)
+{
+    float blend, speed, lock, steerInput, forward;
+
+    if(!m_vehicle)
+    {
+        return;
+    }
+
+    speed = m_body->GetVelocity().magnitude();
+
+    // The steering wheel eases toward the keys.
+    blend = ((fabsf(controls.steer) < fabsf(m_steer)) ? STEER_RETURN_RATE : STEER_RATE) * dt;
+    m_steer += (controls.steer - m_steer) * fminf(1.0f, blend);
+
+    // A fixed wheel angle would ask for hugely more cornering at 40 m/s than at 10 (force ~ angle * speed^2), so the
+    // lock shrinks with speed squared; in a slide it may open up to the slide angle, so you can counter-steer.
+    lock = STEER_LOCK_ACCEL * (WHEEL_FRONT_Z - WHEEL_REAR_Z) / fmaxf(speed * speed, 1.0f) + STEER_SLIP_ALLOWANCE;
+    lock = fmaxf(lock, DRIFT_STEER_GAIN * fabsf(m_slipAngle));
+    lock = fminf(lock, STEER_MAX_ANGLE);
+    steerInput = m_steer * lock / STEER_MAX_ANGLE;
+
+    // S brakes while rolling forward and reverses once stopped (the vehicle's auto gearbox picks reverse).
+    forward = controls.throttle;
+
+    // Traction control (off while the handbrake is held: then the rear is meant to slide).
+    if(forward > 0.0f && controls.handbrake <= 0.0f)
+    {
+        float slip = fmaxf(m_vehicle->GetWheel(2).slipRatio, m_vehicle->GetWheel(3).slipRatio);
+        float cut = (slip - TRACTION_SLIP_START) / TRACTION_SLIP_RANGE;
+
+        forward *= 1.0f - (1.0f - TRACTION_MIN_THROTTLE) * fmaxf(0.0f, fminf(1.0f, cut));
+    }
+    if(controls.brake > 0.0f && m_forwardSpeed < 1.0f && controls.throttle <= 0.0f)
+    {
+        forward = -controls.brake;
+    }
+
+    m_vehicle->SetDriverInput(forward, steerInput, forward < 0.0f ? 0.0f : controls.brake, controls.handbrake);
+}
+
+void Car::AfterPhysics()
+{
+    if(!m_body)
+    {
+        return;
+    }
+
+    ApplyWalls();
+    ReadState();
+}
+
+// Reads the body into plain numbers: heading, speed along the nose, slip angle, where the car is on the road.
+void Car::ReadState()
+{
+    v3df velocity, forward, position;
+    RoadProjection projection;
+    float sideways;
+    int i;
+
+    velocity = m_body->GetVelocity();
+    velocity.y = 0.0f;
+
+    forward = m_body->GetDirectionInWorldSpace(v3df(0.0f, 0.0f, 1.0f));
+    forward.y = 0.0f;
+    forward = forward.normalize();
+
+    m_heading = atan2f(forward.x, forward.z);
+    m_forwardSpeed = velocity.dot(forward);
+
+    // Sideways speed in the car's frame; the right-hand side of the nose is (cos h, -sin h).
+    sideways = velocity.x * forward.z - velocity.z * forward.x;
+    m_slipAngle = atan2f(sideways, fabsf(m_forwardSpeed) + SLIP_SPEED_SMOOTHING);
+
+    position = m_body->GetPosition();
+    if(m_road)
+    {
+        projection = m_road->Project(position.x, position.z, m_s);
+        m_s = projection.s;
+        m_d = projection.d;
+    }
+
+    m_offRoad = fabsf(m_d) > ROAD_HALF_WIDTH;
+
+    m_grounded = false;
+    if(m_vehicle)
+    {
+        for(i=0; i<m_vehicle->GetWheelCount(); i++)
+        {
+            m_grounded = m_grounded || m_vehicle->GetWheel(i).inContact;
+        }
+    }
+}
+
+// Keeps the car between the walls beside the road: pushed back, and the velocity bounced off the wall.
+void Car::ApplyWalls()
+{
+    RoadProjection projection;
+    RoadPoint center;
+    v3df position, velocity, right;
+    float limit, penetration, normalSpeed, d;
+
+    if(!m_road)
+    {
+        return;
+    }
+
+    position = m_body->GetPosition();
+    projection = m_road->Project(position.x, position.z, m_s);
+    d = projection.d;
+
+    limit = ROAD_HALF_WIDTH + ROAD_SHOULDER;
+
+    if(fabsf(d) <= limit)
+    {
+        return;
+    }
+
+    center = m_road->GetPoint(projection.s);
+    right = v3df(cosf(center.heading), 0.0f, -sinf(center.heading));
+
+    penetration = (d > 0.0f) ? (d - limit) : (d + limit);
+    m_body->SetPosition(position.x - right.x * penetration, position.y, position.z - right.z * penetration);
+
+    velocity = m_body->GetVelocity();
+    normalSpeed = velocity.dot(right);
+
+    if((d > 0.0f && normalSpeed > 0.0f) || (d < 0.0f && normalSpeed < 0.0f))
+    {
+        velocity.AddScaledVector(right, -(1.0f + WALL_RESTITUTION) * normalSpeed);
+        velocity *= WALL_SCRUB;
+        m_body->SetVelocity(velocity);
+        m_wallHit = true;
+    }
+
+    m_body->CalculateDerivedData();
+    m_world->BodyMoved(m_bodyId);
 }
 
 XMFLOAT3 Car::GetPosition() const
@@ -161,411 +453,38 @@ float Car::GetHeight() const
     return m_body->GetPosition().y;
 }
 
-XMFLOAT3 Car::GetVelocity() const
+XMFLOAT4 Car::GetOrientation() const
 {
-    v3df velocity = m_body->GetVelocity();
+    Physics::Quaternion q = m_body->GetOrientation();
 
-    return XMFLOAT3(velocity.x, 0.0f, velocity.z);
+    return XMFLOAT4(q.i, q.j, q.k, q.r);
 }
 
-float Car::GetYawRate() const
+float Car::GetSteerAngle() const
 {
-    return m_body->GetRotation().y;
+    return m_vehicle ? 0.5f * (m_vehicle->GetWheel(0).steerAngle + m_vehicle->GetWheel(1).steerAngle) : 0.0f;
 }
 
-// Effective inverse mass of the car for an impulse along `direction` at `point`: 1/m + ((r x n).y)^2 / I_yy.
-// The car only moves on the ground plane and only turns about Y, so just the horizontal part counts.
-float Car::GetInverseMassAt(const XMFLOAT3& point, const XMFLOAT3& direction) const
+float Car::GetRearSkid() const
 {
-    v3df position = m_body->GetPosition();
-    v3df r(point.x - position.x, 0.0f, point.z - position.z);
-    v3df n(direction.x, 0.0f, direction.z);
-    float torque = (r % n).y;
+    float skid;
 
-    return m_body->GetInverseMass() + torque * torque * m_body->GetInverseInertiaTensorWorld().Transform(v3df(0.0f, 1.0f, 0.0f)).y;
-}
-
-// An instant change of momentum at a point: speed changes by J/m, the yaw rate by (r x J).y / I_yy.
-void Car::ApplyImpulse(const XMFLOAT3& impulse, const XMFLOAT3& point)
-{
-    v3df position = m_body->GetPosition();
-    v3df r(point.x - position.x, 0.0f, point.z - position.z);
-    v3df j(impulse.x, 0.0f, impulse.z);
-    v3df velocity = m_body->GetVelocity();
-    v3df rotation = m_body->GetRotation();
-
-    velocity.AddScaledVector(j, m_body->GetInverseMass());
-    rotation.y += m_body->GetInverseInertiaTensorWorld().Transform(r % j).y;
-
-    m_body->SetVelocity(velocity);
-    m_body->SetRotation(rotation);
-}
-
-void Car::Update(float dt, const CarControls& controls, const Road& road)
-{
-    RoadPoint point;
-    float grade;
-    int steps = 0;
-
-    // Gravity along the slope of the road where the car is (held for this frame's physics steps).
-    point = road.GetPoint(m_s);
-    grade = road.GetGrade(m_s);
-    m_slopeForce = v3df(sinf(point.heading), 0.0f, cosf(point.heading)) * (-MASS * GRAVITY * grade / sqrtf(1.0f + grade * grade));
-
-    m_accumulator += dt;
-
-    while(m_accumulator >= FIXED_DT && steps < MAX_STEPS_PER_FRAME)
-    {
-        Step(controls, road);
-        m_accumulator -= FIXED_DT;
-        steps++;
-    }
-
-    // After a long hitch drop the backlog instead of simulating it.
-    if(steps == MAX_STEPS_PER_FRAME)
-    {
-        m_accumulator = 0.0f;
-    }
-
-    ApplyWalls(road);
-}
-
-// Reads the body into plain numbers: velocity, nose direction, heading, yaw rate, slip angle.
-void Car::ReadState()
-{
-    m_velocity = m_body->GetVelocity();
-    m_velocity.y = 0.0f;
-
-    m_forward = m_body->GetDirectionInWorldSpace(v3df(0.0f, 0.0f, 1.0f));
-    m_forward.y = 0.0f;
-    m_forward = m_forward.normalize();
-
-    m_yawRate = m_body->GetRotation().y;
-    m_heading = atan2f(m_forward.x, m_forward.z);
-    m_forwardSpeed = m_velocity.dot(m_forward);
-
-    // Sideways speed in the car's frame; the right-hand side of the nose is (cos h, -sin h).
-    float sideways = m_velocity.x * m_forward.z - m_velocity.z * m_forward.x;
-
-    m_slipAngle = atan2f(sideways, fabsf(m_forwardSpeed) + SLIP_SPEED_SMOOTHING);
-}
-
-// Engine torque at a given fraction of maximum engine speed (a normalised curve, like PhysX's torque curve).
-static float EngineTorqueCurve(float rpmFraction)
-{
-    static const float points[7][2] = { {0.00f, 0.35f}, {0.14f, 0.55f}, {0.30f, 0.80f}, {0.50f, 1.00f}, {0.70f, 0.97f}, {0.85f, 0.85f}, {1.00f, 0.60f} };
-    int i;
-
-    if(rpmFraction <= points[0][0]) { return points[0][1]; }
-
-    for(i=1; i<7; i++)
-    {
-        if(rpmFraction <= points[i][0])
-        {
-            float t = (rpmFraction - points[i - 1][0]) / (points[i][0] - points[i - 1][0]);
-            return points[i - 1][1] + (points[i][1] - points[i - 1][1]) * t;
-        }
-    }
-
-    return points[6][1];
-}
-
-// Engine speed follows the wheels through the current gear; the automatic gearbox shifts up / down on engine speed;
-// the force at the driven wheels is torque * total ratio * efficiency / wheel radius, capped by traction control.
-float Car::UpdateDrivetrain(float throttle, float forwardSpeed)
-{
-    float ratio, wheelRpm, engineRpm, torque, force;
-
-    ratio = GEAR_RATIOS[m_gear - 1] * FINAL_RATIO;
-    wheelRpm = fmaxf(forwardSpeed, 0.0f) / WHEEL_RADIUS * ratio * 9.5493f;      // rad/s -> rpm
-
-    // Slipping clutch at a standstill: the engine is allowed to run faster than the wheels would turn it.
-    engineRpm = wheelRpm;
-    if(throttle > 0.0f && engineRpm < ENGINE_LAUNCH_RPM)
-    {
-        engineRpm = ENGINE_LAUNCH_RPM;
-    }
-
-    engineRpm = fmaxf(ENGINE_IDLE_RPM, fminf(ENGINE_MAX_RPM, engineRpm));
-    m_rpm += (engineRpm - m_rpm) * fminf(1.0f, RPM_RESPONSE * FIXED_DT);
-
-    // Automatic gearbox.
-    m_gearTimer += FIXED_DT;
-
-    if(m_shiftTimer > 0.0f)
-    {
-        m_shiftTimer -= FIXED_DT;
-    }
-    else if(m_gearTimer > SHIFT_LATENCY)
-    {
-        if(m_rpm > SHIFT_UP_RPM && m_gear < GEAR_COUNT)
-        {
-            m_gear++;
-            m_shiftTimer = SHIFT_TIME;
-            m_gearTimer = 0.0f;
-        }
-        else if(m_rpm < SHIFT_DOWN_RPM && m_gear > 1 && forwardSpeed > 3.0f)
-        {
-            m_gear--;
-            m_shiftTimer = SHIFT_TIME;
-            m_gearTimer = 0.0f;
-        }
-    }
-
-    // No torque while shifting, off the throttle, at the rev limiter or above top speed.
-    if(throttle <= 0.0f || m_shiftTimer > 0.0f || m_rpm >= ENGINE_MAX_RPM * 0.98f || forwardSpeed >= TOP_SPEED)
+    if(!m_vehicle)
     {
         return 0.0f;
     }
 
-    torque = throttle * ENGINE_PEAK_TORQUE * EngineTorqueCurve(m_rpm / ENGINE_MAX_RPM);
-    force = torque * ratio * DRIVETRAIN_EFFICIENCY / WHEEL_RADIUS;
+    skid = 1.0f - 0.5f * (m_vehicle->GetWheel(2).skidInfo + m_vehicle->GetWheel(3).skidInfo);
 
-    return fminf(force, ENGINE_MAX_FORCE);
+    return skid < 0.0f ? 0.0f : (skid > 1.0f ? 1.0f : skid);
 }
 
-// Linear bicycle-model analysis of the tyre settings (Riekert & Schunck, the model in the bicycle_model reference):
-// cornering stiffness c = d(force)/d(slip angle) at zero slip = shape * stiffness * friction * load.
-// Understeer gradient K = (m / L) * (b / c_front - a / c_rear) with a = b = the axle distances from the centre of mass.
-// Characteristic speed = sqrt(L / K): the speed at which the steering response is twice that of a neutral car.
-void Car::GetHandlingBalance(float& understeerGradient, float& characteristicSpeed)
+float Car::GetRpm() const
 {
-    float load = MASS * GRAVITY * 0.5f;
-    float cFront = TYRE_SHAPE * TYRE_STIFFNESS * FRICTION_FRONT * load;
-    float cRear = TYRE_SHAPE * TYRE_STIFFNESS * FRICTION_REAR * load;
-    float wheelBase = 2.0f * AXLE_OFFSET;
-
-    understeerGradient = (MASS / wheelBase) * (AXLE_OFFSET / cFront - AXLE_OFFSET / cRear);
-    characteristicSpeed = (understeerGradient > 1e-9f) ? sqrtf(wheelBase / understeerGradient) : 1e9f;
+    return m_vehicle ? m_vehicle->GetEngineRpm() : 0.0f;
 }
 
-void Car::Step(const CarControls& controls, const Road& road)
+int Car::GetGear() const
 {
-    float blend, lock, speed, driveForce, brakeForce, handbrakeForce, surface, frontFriction, rearFriction, brakeSign, rolling;
-    float staticLoad, transfer, frontLoad, rearLoad;
-    v3df drag;
-
-    ReadState();
-
-    speed = m_velocity.magnitude();
-
-    // Where the car is decides the surface (the previous frame's value is plenty accurate).
-    surface = m_offRoad ? OFFROAD_FRICTION_SCALE : 1.0f;
-
-    // 1. Steering wheel eases toward the keys, front wheel angle shrinks with speed.
-    blend = ((fabsf(controls.steer) < fabsf(m_steer)) ? STEER_RETURN_RATE : STEER_RATE) * FIXED_DT;
-    m_steer += (controls.steer - m_steer) * blend;
-    // A fixed wheel angle would mean a hugely different cornering force at 10 and at 40 m/s (force ~ angle * speed^2),
-    // so the lock shrinks with speed squared: the keys then feel the same at every speed.
-    lock = STEER_LOCK_ACCEL * (2.0f * AXLE_OFFSET) / fmaxf(speed * speed, 1.0f) + STEER_SLIP_ALLOWANCE * (1.0f - controls.handbrake);
-
-    // While the car is sliding, allow the wheels to turn as far as the slide angle: that is what lets you
-    // counter-steer (point the front wheels where the car is actually going) and hold or catch a drift.
-    lock = fmaxf(lock, DRIFT_STEER_GAIN * fabsf(m_slipAngle));
-    m_steerAngle = m_steer * fminf(STEER_MAX_ANGLE, lock);
-
-    // 2. Engine -> gearbox -> wheels: pushes the rear axle.
-    driveForce = UpdateDrivetrain(controls.throttle, m_forwardSpeed);
-
-    // 3. Brakes oppose the motion of the wheel; the clamp stops them from jittering around standstill.
-    brakeSign = -fmaxf(-1.0f, fminf(1.0f, m_forwardSpeed));
-    brakeForce = BRAKE_FORCE * controls.brake * brakeSign;
-    handbrakeForce = HANDBRAKE_FORCE * controls.handbrake * brakeSign;
-
-    frontFriction = (FRICTION_FRONT + (FRICTION_FRONT_DRIFT - FRICTION_FRONT) * controls.handbrake) * surface;
-    rearFriction = FRICTION_REAR * surface;
-    if(controls.handbrake > 0.0f)
-    {
-        rearFriction *= HANDBRAKE_REAR_FRICTION_SCALE;      // locked rear wheels grip far less sideways
-    }
-
-    // 4. Weight transfer. At rest each axle carries half the weight; accelerating moves load to the rear axle, braking to the
-    //    front (transfer = m * a * h / wheelbase). More load = more grip force, but a bit less grip per unit of load.
-    m_longAccel += (m_body->GetLastFrameAcceleration().dot(m_forward) - m_longAccel) * fminf(1.0f, LONG_ACCEL_RESPONSE * FIXED_DT);
-
-    staticLoad = MASS * GRAVITY * 0.5f;
-    transfer = MASS * m_longAccel * CG_HEIGHT / (2.0f * AXLE_OFFSET) * WEIGHT_TRANSFER_SCALE;
-    frontLoad = fmaxf(0.25f * staticLoad, staticLoad - transfer);
-    rearLoad = fmaxf(0.25f * staticLoad, staticLoad + transfer);
-
-    frontFriction *= powf(frontLoad / staticLoad, -LOAD_SENSITIVITY);
-    rearFriction *= powf(rearLoad / staticLoad, -LOAD_SENSITIVITY);
-
-    // 5. Each axle turns its slip into a force.
-    //    In the air the wheels touch nothing: no grip, no drive, no brakes.
-    if(m_grounded)
-    {
-        ApplyTyre(AXLE_OFFSET, m_heading + m_steerAngle, brakeForce * BRAKE_FRONT_SHARE, frontFriction, frontLoad);
-        ApplyTyre(-AXLE_OFFSET, m_heading, driveForce + brakeForce * (1.0f - BRAKE_FRONT_SHARE) + handbrakeForce, rearFriction, rearLoad);
-    }
-
-    // 6. Air drag and rolling resistance (grass is much stickier than tarmac).
-    rolling = ROLLING_RESISTANCE * (m_offRoad ? OFFROAD_ROLLING_SCALE : 1.0f);
-    drag = m_velocity * (-AIR_DRAG * speed);
-    if(speed > 0.01f)
-    {
-        drag += m_velocity.normalize() * (-rolling * fminf(1.0f, speed));
-    }
-
-    m_body->AddForce(drag);
-
-    // The ground's push back against gravity on a hill has a part along the road (uphill slows, downhill speeds up).
-    if(m_grounded)
-    {
-        m_body->AddForce(m_slopeForce);
-    }
-
-    // 7. Let the Physics module integrate force + gravity -> acceleration -> velocity -> position / orientation.
-    m_body->Update(FIXED_DT);
-
-    // 8. The ground stops the fall.
-    ApplyGround(road);
-}
-
-// Ground contact: gravity (in the body) pulls the car down; if it ends up at or below the ground it is put back on it and
-// moves up / down with the slope. If the ground falls away faster than gravity can pull the car after it (a crest at
-// speed), the car is above the ground and stays airborne until it comes back down.
-void Car::ApplyGround(const Road& road)
-{
-    static const float SLOPE_PROBE = 0.5f;      // m either side, to measure the slope under the car
-    static const float CONTACT_TOLERANCE = 0.02f;
-    RoadProjection projection;
-    RoadPoint point;
-    v3df position, velocity, roadForward, roadRight;
-    float ground, gradeS, gradeD, groundSpeed;
-
-    position = m_body->GetPosition();
-    velocity = m_body->GetVelocity();
-
-    projection = road.Project(position.x, position.z, m_groundS);
-    m_groundS = projection.s;
-
-    ground = road.GetSurfaceHeight(projection.s, projection.d);
-
-    if(m_snapToGround)
-    {
-        position.y = ground;
-        m_snapToGround = false;
-    }
-
-    // Vertical speed of the ground under a car moving with this horizontal velocity.
-    point = road.GetPoint(projection.s);
-    roadForward = v3df(sinf(point.heading), 0.0f, cosf(point.heading));
-    roadRight = v3df(cosf(point.heading), 0.0f, -sinf(point.heading));
-    gradeS = (road.GetSurfaceHeight(projection.s + SLOPE_PROBE, projection.d) - road.GetSurfaceHeight(projection.s - SLOPE_PROBE, projection.d)) / (2.0f * SLOPE_PROBE);
-    gradeD = (road.GetSurfaceHeight(projection.s, projection.d + SLOPE_PROBE) - road.GetSurfaceHeight(projection.s, projection.d - SLOPE_PROBE)) / (2.0f * SLOPE_PROBE);
-    groundSpeed = gradeS * velocity.dot(roadForward) + gradeD * velocity.dot(roadRight);
-
-    if(position.y <= ground + CONTACT_TOLERANCE)
-    {
-        // On (or into) the ground: sit on it and don't move into it. Landing kills the downward speed.
-        if(position.y < ground)
-        {
-            position.y = ground;
-        }
-
-        if(velocity.y < groundSpeed)
-        {
-            velocity.y = groundSpeed;
-        }
-
-        m_grounded = true;
-    }
-    else
-    {
-        m_grounded = false;
-    }
-
-    m_body->SetPosition(position);
-    m_body->SetVelocity(velocity);
-    m_body->CalculateDerivedData();
-}
-
-// One tyre: finds how the contact point is sliding and turns it into a force at that point.
-// requestedForce is the engine / brake force along the wheel, which uses up part of the available grip.
-void Car::ApplyTyre(float offsetZ, float wheelAngle, float requestedForce, float friction, float load)
-{
-    v3df offset, pointVelocity, wheelForward, wheelRight, force;
-    float velocityAlong, velocitySide, slip, maxForce, along, sideCapacity, side, stableLimit;
-
-    // Contact point relative to the centre of mass, and its velocity: v + w x r (w is about the Y axis).
-    offset = m_forward * offsetZ;
-    pointVelocity = v3df(m_velocity.x + m_yawRate * offset.z, 0.0f, m_velocity.z - m_yawRate * offset.x);
-
-    wheelForward = v3df(sinf(wheelAngle), 0.0f, cosf(wheelAngle));
-    wheelRight = v3df(cosf(wheelAngle), 0.0f, -sinf(wheelAngle));
-
-    velocityAlong = pointVelocity.dot(wheelForward);
-    velocitySide = pointVelocity.dot(wheelRight);
-
-    // Friction circle: grip is a budget. Engine / brake force along the wheel is paid first, what is left is for cornering.
-    maxForce = friction * load;
-
-    along = requestedForce;
-    if(along > maxForce)  { along = maxForce; }
-    if(along < -maxForce) { along = -maxForce; }
-
-    // A softened friction circle: pure engine force costs some cornering grip, but never nearly all of it
-    // (the full circle makes a rear-wheel-drive car spin as soon as you steer on the throttle).
-    sideCapacity = maxForce * sqrtf(fmaxf(0.0f, 1.0f - COMBINED_SLIP * (along / maxForce) * (along / maxForce)));
-
-    // Slip angle -> sideways force. Rises quickly, peaks, then falls a little: past the peak the tyre is sliding.
-    slip = atan2f(velocitySide, fabsf(velocityAlong) + SLIP_SPEED_SMOOTHING);
-    side = -sideCapacity * sinf(TYRE_SHAPE * atanf(TYRE_STIFFNESS * slip));
-
-    // Never ask for more sideways force than it takes to stop the sideways motion within one step
-    // (otherwise the force overshoots and buzzes at low speed).
-    stableLimit = (MASS * 0.5f) * fabsf(velocitySide) / FIXED_DT;
-    if(side > stableLimit)  { side = stableLimit; }
-    if(side < -stableLimit) { side = -stableLimit; }
-
-    force = wheelForward * along + wheelRight * side;
-
-    // Applied at the contact point: the body gets the force plus the yaw torque r x F it makes about the centre of mass.
-    m_body->AddForceAtPoint(force, m_body->GetPosition() + offset);
-}
-
-// Finds where the car is on the road and keeps it between the walls.
-void Car::ApplyWalls(const Road& road)
-{
-    RoadProjection projection;
-    RoadPoint center;
-    v3df position, velocity, right;
-    float limit, penetration, normalSpeed;
-
-    position = m_body->GetPosition();
-    projection = road.Project(position.x, position.z, m_s);
-
-    m_s = projection.s;
-    m_d = projection.d;
-    m_offRoad = fabsf(m_d) > ROAD_HALF_WIDTH;
-
-    limit = ROAD_HALF_WIDTH + ROAD_SHOULDER;
-
-    if(fabsf(m_d) <= limit)
-    {
-        return;
-    }
-
-    center = road.GetPoint(m_s);
-    right = v3df(cosf(center.heading), 0.0f, -sinf(center.heading));
-
-    // Push the car back to the wall...
-    penetration = (m_d > 0.0f) ? (m_d - limit) : (m_d + limit);
-    m_body->SetPosition(position.x - right.x * penetration, position.y, position.z - right.z * penetration);
-    m_d = (m_d > 0.0f) ? limit : -limit;
-
-    // ...and bounce the velocity off it, losing some speed.
-    velocity = m_body->GetVelocity();
-    normalSpeed = velocity.dot(right);
-
-    if((m_d > 0.0f && normalSpeed > 0.0f) || (m_d < 0.0f && normalSpeed < 0.0f))
-    {
-        velocity.AddScaledVector(right, -(1.0f + WALL_RESTITUTION) * normalSpeed);
-        m_wallHit = true;
-        velocity *= WALL_SCRUB;
-        m_body->SetVelocity(velocity);
-    }
-
-    m_body->CalculateDerivedData();
+    return m_vehicle ? m_vehicle->GetGear() : 0;
 }

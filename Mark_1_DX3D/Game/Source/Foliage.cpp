@@ -33,6 +33,14 @@ static const float VISIBILITY_MARGIN = 35.0f;
 // than the model's lodMinKeep, and the ones left are made up to LOD_MAX_WIDEN times wider to fill the gaps.
 static const float LOD_MAX_WIDEN = 3.0f;
 
+// The car pushes the grass aside: three circles along its body (it is drawn ~6 m long, ~2.7 m wide) ...
+static const float CAR_PUSH_RADIUS = 2.1f;
+static const float CAR_PUSH_SPACING = 1.9f;     // metres between the circles along the nose
+// ... and leaves a trail of flattened grass that springs back up over TRAIL_RECOVER seconds.
+static const float TRAIL_SPACING = 2.5f;
+static const float TRAIL_RADIUS = 1.9f;
+static const float TRAIL_RECOVER = 3.5f;
+
 // Small integer hash -> well-mixed bits. Same input, same output, on every run.
 static unsigned int Hash(unsigned int x)
 {
@@ -106,6 +114,13 @@ Foliage::Foliage()
     m_ready = false;
     m_slotSize = 0;
     m_time = 0.0f;
+    m_trailNext = 0;
+
+    for(i=0; i<TRAIL_POINTS; i++)
+    {
+        m_trail[i] = XMFLOAT3(0.0f, -1e6f, 0.0f);
+        m_trailStrength[i] = 0.0f;
+    }
 }
 
 bool Foliage::Initialize(RendererClass* renderer)
@@ -167,7 +182,7 @@ bool Foliage::Initialize(RendererClass* renderer)
 
     m_ready = loaded > 0;
 
-    Update(0.0f);
+    Update(0.0f, XMFLOAT3(0.0f, -1e6f, 0.0f), 0.0f);
 
     return m_ready;
 }
@@ -465,9 +480,12 @@ void Foliage::RemoveSystemChunks(int key)
     }
 }
 
-void Foliage::Update(float dt)
+void Foliage::Update(float dt, const XMFLOAT3& carPosition, float carHeading)
 {
-    float angle;
+    FoliageInteractor interactor;
+    const XMFLOAT3& last = m_trail[(m_trailNext + TRAIL_POINTS - 1) % TRAIL_POINTS];
+    float angle, dx, dz;
+    int i;
 
     m_time += dt;
 
@@ -480,6 +498,37 @@ void Foliage::Update(float dt)
     wind.speed = WIND_SPEED;
     wind.time = m_time;
     wind.lodMaxWiden = LOD_MAX_WIDEN;
+
+    // The car: slots 0..2, front / middle / back of the body.
+    for(i=0; i<3; i++)
+    {
+        float along = (float)(i - 1) * CAR_PUSH_SPACING;
+
+        interactor.position = XMFLOAT3(carPosition.x + sinf(carHeading) * along, carPosition.y, carPosition.z + cosf(carHeading) * along);
+        interactor.radius = CAR_PUSH_RADIUS;
+        interactor.strength = 1.0f;
+        m_system.SetInteractor(i, interactor);
+    }
+
+    // The trail: a new point every TRAIL_SPACING metres, each fading as the grass springs back.
+    dx = carPosition.x - last.x;
+    dz = carPosition.z - last.z;
+    if(dx * dx + dz * dz > TRAIL_SPACING * TRAIL_SPACING)
+    {
+        m_trail[m_trailNext] = carPosition;
+        m_trailStrength[m_trailNext] = 1.0f;
+        m_trailNext = (m_trailNext + 1) % TRAIL_POINTS;
+    }
+
+    for(i=0; i<TRAIL_POINTS; i++)
+    {
+        m_trailStrength[i] = fmaxf(0.0f, m_trailStrength[i] - dt / TRAIL_RECOVER);
+
+        interactor.position = m_trail[i];
+        interactor.radius = TRAIL_RADIUS;
+        interactor.strength = m_trailStrength[i] * m_trailStrength[i] * 0.85f;
+        m_system.SetInteractor(3 + i, interactor);
+    }
 }
 
 FoliageSystem* Foliage::GetSystem()

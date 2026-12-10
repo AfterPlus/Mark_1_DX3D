@@ -19,6 +19,7 @@ struct PixelInputType
     float height : TEXCOORD3;
     float4 rootPosition : TEXCOORD4;
     nointerpolation float fade : TEXCOORD5;
+    float gust : TEXCOORD6;
 };
 
 // Ordered 4x4 Bayer thresholds: a fading instance loses its pixels in a fixed screen pattern, so it stays in the opaque
@@ -63,6 +64,10 @@ float4 FoliagePixelShader(PixelInputType input) : SV_TARGET
 
     // Darker at the root (the blades shade each other), a touch brighter at the tips.
     color.rgb *= textureColor.rgb * input.tint * lerp(0.55f, 1.1f, saturate(input.height));
+
+    // Gusts rolling across the field: the bent-over tips catch the light (the paler undersides show), so waves of
+    // brighter grass travel with the wind.
+    color.rgb *= 1.0f + 0.35f * (input.gust - 0.3f) * saturate(input.height);
     color.a = saturate(alpha);
 
     return color;
