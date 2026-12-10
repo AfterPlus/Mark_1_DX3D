@@ -17,7 +17,7 @@
 //   auto transform = std::make_shared<Physics::Transform>();
 //   auto body      = std::make_shared<Physics::RigidBody>( transform );
 //   body->SetPosition( 0.0f, 5.0f, 0.0f );
-//   body->AddForce( Physics::v3df( 0.0f, -9.81f * body->GetMass(), 0.0f ) );
+//   body->SetGravity( 0.0f, -9.81f, 0.0f );   // applied on every Update from now on
 //   body->Update( dt );                       // integrate one step
 //   Physics::v3df p = body->GetPosition();    // feed this to your renderer
 //

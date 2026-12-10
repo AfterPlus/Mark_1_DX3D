@@ -37,7 +37,7 @@ void RigidBody::Update( const float dt )
 	if ( !_isActive ) return;
 
 	// calculate linear acceleration
-	_previousAcceleration = _acceleration;
+	_previousAcceleration = _acceleration + _gravity;
 	_previousAcceleration.AddScaledVector( _netForce, _inverseMass );
 
 	// calculate angular acceleration

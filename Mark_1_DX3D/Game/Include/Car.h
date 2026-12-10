@@ -33,6 +33,8 @@ public:
     void Update(float dt, const CarControls& controls, const Road& road);
 
     XMFLOAT3 GetPosition() const;
+    float GetHeight() const;                                    // height of the car's base (on the ground, or in the air over a crest)
+    bool IsGrounded() const { return m_grounded; }
     float GetHeading() const { return m_heading; }              // radians, 0 = +Z, + = toward +X
     float GetSpeed() const { return m_forwardSpeed; }           // m/s along the nose
     float GetSlipAngle() const { return m_slipAngle; }          // angle between the nose and the direction of travel, radians (+ = moving right of the nose)
@@ -62,7 +64,8 @@ public:
     static void GetHandlingBalance(float& understeerGradient, float& characteristicSpeed);
 
 private:
-    void Step(const CarControls& controls);
+    void Step(const CarControls& controls, const Road& road);
+    void ApplyGround(const Road& road);
     void ApplyTyre(float offsetZ, float wheelAngle, float requestedForce, float friction, float load);
     void ApplyWalls(const Road& road);
     void ReadState();
@@ -98,4 +101,10 @@ private:
 
     // Hills: the part of gravity that pulls along the road (uphill slows the car, downhill speeds it up).
     Physics::v3df m_slopeForce;
+
+    // Gravity: the body falls under RigidBody gravity; the ground (road or terrain) holds it up. Off the ground the tyres
+    // have no grip, so over a crest at speed the car flies and lands again.
+    bool m_grounded;
+    bool m_snapToGround;    // after a Reset: put the car straight on the ground at the next step
+    float m_groundS;        // distance along the road under the car (search hint for the ground lookup)
 };

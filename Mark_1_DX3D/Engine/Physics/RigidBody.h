@@ -48,6 +48,12 @@ public:
 	v3df GetDirectionInLocalSpace( const v3df& point ) const;
 	v3df GetLastFrameAcceleration() const noexcept { return _previousAcceleration; }
 
+	// gravity: a constant acceleration (m/s^2, world space) applied every Update, whatever the mass.
+	// Off by default; e.g. SetGravity( v3df( 0.0f, -9.81f, 0.0f ) ).
+	void SetGravity( const v3df& gravity ) noexcept { _gravity = gravity; }
+	void SetGravity( const float x, const float y, const float z ) noexcept { _gravity = { x, y, z }; }
+	v3df GetGravity() const noexcept { return _gravity; }
+
 	// rotation
 	void AddRotation( const v3df& rotation );
 	v3df GetRotation() const noexcept { return _rotation; }
@@ -76,6 +82,7 @@ private:
 	bool _canRest = true;
 	float _restEpsilon = 0.1f;
 	v3df _previousAcceleration;
+	v3df _gravity = { 0.0f, 0.0f, 0.0f };
 	
 	v3df _torque;
 	v3df _rotation;

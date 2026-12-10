@@ -267,6 +267,7 @@ bool Fence::HitPost(Car& car, const Road& road, int index, int side, float carHa
     body.SetInertiaTensor(tensor);
     body.SetDamping(LINEAR_DAMPING, ANGULAR_DAMPING);
     body.SetCanRest(false);
+    body.SetGravity(0.0f, -GRAVITY, 0.0f);
     body.SetOrientation(cosf(postHeading * 0.5f), 0.0f, sinf(postHeading * 0.5f), 0.0f);
     body.SetPosition(base.x, base.y + POST_HALF_HEIGHT, base.z);
     body.SetVelocity(0.0f, 0.0f, 0.0f);
@@ -307,7 +308,7 @@ bool Fence::HitPost(Car& car, const Road& road, int index, int side, float carHa
     return true;
 }
 
-// One fixed step of a loose post: gravity and air drag through the Physics module, then impulse contacts between its eight
+// One fixed step of a loose post: gravity (RigidBody::SetGravity) and air drag through the Physics module, then impulse contacts between its eight
 // corners and the ground (with bounce and friction), then a push out of the ground.
 void Fence::StepPost(LoosePost& post, const Road& road)
 {
@@ -320,7 +321,6 @@ void Fence::StepPost(LoosePost& post, const Road& road)
     bool touching;
     int i, iteration;
 
-    body.AddForce(v3df(0.0f, -POST_MASS * GRAVITY, 0.0f));
     body.Update(FIXED_DT);
     post.age += FIXED_DT;
 

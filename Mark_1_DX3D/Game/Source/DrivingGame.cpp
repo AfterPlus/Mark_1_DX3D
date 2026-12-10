@@ -556,10 +556,10 @@ float DrivingGame::GetCarDrawScale() const
     return m_carIsAsset ? CAR_MODEL_SCALE : 1.0f;
 }
 
-// Height of the road under the car (the road is level across its width).
+// Height of the car's base: on the road / ground, or above it while the car is in the air.
 float DrivingGame::GetCarHeight() const
 {
-    return m_Road.GetHeight(m_Car.GetS());
+    return m_Car.GetHeight();
 }
 
 // Everything that is drawn this frame: road, ground, the car and the roadside posts.

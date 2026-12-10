@@ -90,6 +90,7 @@ Car::Car()
     // Damping factor 1 = none (the tyres and air drag below do the slowing down).
     m_body->SetDamping(1.0f, 0.4f);     // yaw damping: stops a slide from turning into a spin
     m_body->SetCanRest(false);
+    m_body->SetGravity(0.0f, -GRAVITY, 0.0f);
 
     m_yawRate = 0.0f;
     m_heading = 0.0f;
@@ -107,6 +108,9 @@ Car::Car()
     m_gearTimer = 0.0f;
     m_longAccel = 0.0f;
     m_wallHit = false;
+    m_grounded = true;
+    m_snapToGround = true;
+    m_groundS = 0.0f;
 
     Reset(0.0f, 0.0f, 0.0f);
 }
@@ -131,6 +135,9 @@ void Car::Reset(float x, float z, float heading, float speed, float s)
     m_gearTimer = 0.0f;
     m_longAccel = 0.0f;
     m_wallHit = false;
+    m_grounded = true;
+    m_snapToGround = true;      // the road height is not known here: the first step puts the car on it
+    m_groundS = s;
 
     // Start in the lowest gear that keeps the engine under 5000 rpm at the starting speed.
     m_gear = 1;
@@ -147,6 +154,11 @@ XMFLOAT3 Car::GetPosition() const
     v3df position = m_body->GetPosition();
 
     return XMFLOAT3(position.x, 0.0f, position.z);
+}
+
+float Car::GetHeight() const
+{
+    return m_body->GetPosition().y;
 }
 
 XMFLOAT3 Car::GetVelocity() const
@@ -204,7 +216,7 @@ void Car::Update(float dt, const CarControls& controls, const Road& road)
 
     while(m_accumulator >= FIXED_DT && steps < MAX_STEPS_PER_FRAME)
     {
-        Step(controls);
+        Step(controls, road);
         m_accumulator -= FIXED_DT;
         steps++;
     }
@@ -327,7 +339,7 @@ void Car::GetHandlingBalance(float& understeerGradient, float& characteristicSpe
     characteristicSpeed = (understeerGradient > 1e-9f) ? sqrtf(wheelBase / understeerGradient) : 1e9f;
 }
 
-void Car::Step(const CarControls& controls)
+void Car::Step(const CarControls& controls, const Road& road)
 {
     float blend, lock, speed, driveForce, brakeForce, handbrakeForce, surface, frontFriction, rearFriction, brakeSign, rolling;
     float staticLoad, transfer, frontLoad, rearLoad;
@@ -380,8 +392,12 @@ void Car::Step(const CarControls& controls)
     rearFriction *= powf(rearLoad / staticLoad, -LOAD_SENSITIVITY);
 
     // 5. Each axle turns its slip into a force.
-    ApplyTyre(AXLE_OFFSET, m_heading + m_steerAngle, brakeForce * BRAKE_FRONT_SHARE, frontFriction, frontLoad);
-    ApplyTyre(-AXLE_OFFSET, m_heading, driveForce + brakeForce * (1.0f - BRAKE_FRONT_SHARE) + handbrakeForce, rearFriction, rearLoad);
+    //    In the air the wheels touch nothing: no grip, no drive, no brakes.
+    if(m_grounded)
+    {
+        ApplyTyre(AXLE_OFFSET, m_heading + m_steerAngle, brakeForce * BRAKE_FRONT_SHARE, frontFriction, frontLoad);
+        ApplyTyre(-AXLE_OFFSET, m_heading, driveForce + brakeForce * (1.0f - BRAKE_FRONT_SHARE) + handbrakeForce, rearFriction, rearLoad);
+    }
 
     // 6. Air drag and rolling resistance (grass is much stickier than tarmac).
     rolling = ROLLING_RESISTANCE * (m_offRoad ? OFFROAD_ROLLING_SCALE : 1.0f);
@@ -392,16 +408,77 @@ void Car::Step(const CarControls& controls)
     }
 
     m_body->AddForce(drag);
-    m_body->AddForce(m_slopeForce);
 
-    // 7. Let the Physics module integrate force -> acceleration -> velocity -> position / orientation.
+    // The ground's push back against gravity on a hill has a part along the road (uphill slows, downhill speeds up).
+    if(m_grounded)
+    {
+        m_body->AddForce(m_slopeForce);
+    }
+
+    // 7. Let the Physics module integrate force + gravity -> acceleration -> velocity -> position / orientation.
     m_body->Update(FIXED_DT);
 
-    // The ground is flat and the forces are all horizontal, so keep the body on the plane.
-    v3df position = m_body->GetPosition();
-    v3df velocity = m_body->GetVelocity();
-    m_body->SetPosition(position.x, 0.0f, position.z);
-    m_body->SetVelocity(velocity.x, 0.0f, velocity.z);
+    // 8. The ground stops the fall.
+    ApplyGround(road);
+}
+
+// Ground contact: gravity (in the body) pulls the car down; if it ends up at or below the ground it is put back on it and
+// moves up / down with the slope. If the ground falls away faster than gravity can pull the car after it (a crest at
+// speed), the car is above the ground and stays airborne until it comes back down.
+void Car::ApplyGround(const Road& road)
+{
+    static const float SLOPE_PROBE = 0.5f;      // m either side, to measure the slope under the car
+    static const float CONTACT_TOLERANCE = 0.02f;
+    RoadProjection projection;
+    RoadPoint point;
+    v3df position, velocity, roadForward, roadRight;
+    float ground, gradeS, gradeD, groundSpeed;
+
+    position = m_body->GetPosition();
+    velocity = m_body->GetVelocity();
+
+    projection = road.Project(position.x, position.z, m_groundS);
+    m_groundS = projection.s;
+
+    ground = road.GetSurfaceHeight(projection.s, projection.d);
+
+    if(m_snapToGround)
+    {
+        position.y = ground;
+        m_snapToGround = false;
+    }
+
+    // Vertical speed of the ground under a car moving with this horizontal velocity.
+    point = road.GetPoint(projection.s);
+    roadForward = v3df(sinf(point.heading), 0.0f, cosf(point.heading));
+    roadRight = v3df(cosf(point.heading), 0.0f, -sinf(point.heading));
+    gradeS = (road.GetSurfaceHeight(projection.s + SLOPE_PROBE, projection.d) - road.GetSurfaceHeight(projection.s - SLOPE_PROBE, projection.d)) / (2.0f * SLOPE_PROBE);
+    gradeD = (road.GetSurfaceHeight(projection.s, projection.d + SLOPE_PROBE) - road.GetSurfaceHeight(projection.s, projection.d - SLOPE_PROBE)) / (2.0f * SLOPE_PROBE);
+    groundSpeed = gradeS * velocity.dot(roadForward) + gradeD * velocity.dot(roadRight);
+
+    if(position.y <= ground + CONTACT_TOLERANCE)
+    {
+        // On (or into) the ground: sit on it and don't move into it. Landing kills the downward speed.
+        if(position.y < ground)
+        {
+            position.y = ground;
+        }
+
+        if(velocity.y < groundSpeed)
+        {
+            velocity.y = groundSpeed;
+        }
+
+        m_grounded = true;
+    }
+    else
+    {
+        m_grounded = false;
+    }
+
+    m_body->SetPosition(position);
+    m_body->SetVelocity(velocity);
+    m_body->CalculateDerivedData();
 }
 
 // One tyre: finds how the contact point is sliding and turns it into a force at that point.
@@ -475,7 +552,7 @@ void Car::ApplyWalls(const Road& road)
 
     // Push the car back to the wall...
     penetration = (m_d > 0.0f) ? (m_d - limit) : (m_d + limit);
-    m_body->SetPosition(position.x - right.x * penetration, 0.0f, position.z - right.z * penetration);
+    m_body->SetPosition(position.x - right.x * penetration, position.y, position.z - right.z * penetration);
     m_d = (m_d > 0.0f) ? limit : -limit;
 
     // ...and bounce the velocity off it, losing some speed.
